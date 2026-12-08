@@ -26,11 +26,19 @@ var PROVS=[
 
 var DEF={cats:CATS,provs:PROVS,platforms:['واٹس ایپ','جی میل','فون کال','دیگر'],entries:[]};
 var S={};try{S=JSON.parse(localStorage.getItem('wt1'))||{}}catch(e){}
-S=Object.assign({},DEF,S);
-S.cats=JSON.parse(JSON.stringify(S.cats));
-if(!Array.isArray(S.provs)||!S.provs.length)S.provs=JSON.parse(JSON.stringify(PROVS));
-else S.provs=JSON.parse(JSON.stringify(S.provs));
-if(S.headings){if(S.headings.length)S.cats.push({name:'دیگر',items:S.headings});delete S.headings}
+function normalizeState(state){
+ var result=Object.assign({},DEF,state||{});
+ result.cats=Array.isArray(result.cats)?JSON.parse(JSON.stringify(result.cats)):JSON.parse(JSON.stringify(CATS));
+ if(!Array.isArray(result.provs)||!result.provs.length)result.provs=JSON.parse(JSON.stringify(PROVS));
+ else result.provs=JSON.parse(JSON.stringify(result.provs));
+ if(!Array.isArray(result.platforms))result.platforms=DEF.platforms.slice();
+ if(!Array.isArray(result.entries))result.entries=[];
+ if(result.headings){if(result.headings.length)result.cats.push({name:'دیگر',items:result.headings});delete result.headings}
+ return result
+}
+S=normalizeState(S);
+var firebaseDb=null,firebaseRef=null,firebaseReady=false,firebaseTimer=null,localChangesPending=false;
+var syncState='connecting',syncDetail='',syncMarker='wt1-firebase-migrated';
 
 var plat=null,lastCat=null,lastProv='',lastDiv='';
 function catOf(e){if(e.cat)return e.cat;for(var i=0;i<S.cats.length;i++)if(S.cats[i].items.indexOf(e.heading)>=0)return S.cats[i].name;return 'دیگر'}
@@ -66,7 +74,93 @@ function setProv(p){
 function pickP(p){plat=p;document.querySelectorAll('#fp button').forEach(function(b){b.classList.toggle('on',b.dataset.p===p)})}
 function step(n){var i=$('#fc');i.value=Math.max(1,(parseInt(i.value)||1)+n)}
 function toast(t){var x=$('#toast');x.textContent=t;x.classList.add('show');setTimeout(function(){x.classList.remove('show')},1800)}
-function save(){try{localStorage.setItem('wt1',JSON.stringify(S))}catch(e){}}
+function syncLabel(){return syncState==='synced'?'Firebase: محفوظ':syncState==='saving'?'Firebase: محفوظ ہو رہا ہے':syncState==='error'?'Firebase: خرابی':'Firebase: رابطہ ہو رہا ہے'}
+function setSyncStatus(state,detail){
+ syncState=state;syncDetail=detail||'';
+ document.querySelectorAll('.sync-status').forEach(function(node){
+  node.textContent=syncLabel();node.title=syncDetail||syncLabel();node.classList.toggle('error',state==='error')
+ })
+}
+function persistLocal(){
+ try{localStorage.setItem('wt1',JSON.stringify(S));return true}
+ catch(error){console.error('Local storage save failed',error);setSyncStatus('error','مقامی براؤزر storage میں محفوظ نہیں ہو سکا');return false}
+}
+function firebaseError(error){
+ var detail=error&&((error.code&&error.code+': ')||'')+(error.message||'')||'نامعلوم خرابی';
+ console.error('Firebase sync failed',error);
+ setSyncStatus('error',detail);
+ toast('Firebase میں محفوظ نہیں ہوا: '+detail)
+}
+function writeFirebase(onSuccess){
+ if(!firebaseRef||!firebaseReady)return;
+ setSyncStatus('saving');
+ firebaseRef.set(S).then(function(){
+  setSyncStatus('synced');
+  if(onSuccess)onSuccess()
+ },firebaseError)
+}
+function mergeLocalEntries(remote,local){
+ var merged=normalizeState(remote),ids={};
+ merged.entries.forEach(function(entry){if(entry&&entry.id!=null)ids[String(entry.id)]=true});
+ local.entries.forEach(function(entry){
+  if(entry&&entry.id!=null&&!ids[String(entry.id)]){merged.entries.push(entry);ids[String(entry.id)]=true}
+ });
+ return merged
+}
+function subscribeFirebase(){
+ firebaseRef.on('value',function(snapshot){
+  var value=snapshot.val();
+  if(!value||typeof value!=='object')return;
+  var incoming=normalizeState(value);
+  if(JSON.stringify(incoming)===JSON.stringify(S))return;
+  if(firebaseTimer){clearTimeout(firebaseTimer);firebaseTimer=null}
+  S=incoming;persistLocal();render();setSyncStatus('synced')
+ },firebaseError)
+}
+function initFirebaseSync(){
+ if(!window.firebase||!window.firebase.database){setSyncStatus('error','Firebase SDK لوڈ نہیں ہوا');return}
+ try{
+  firebase.initializeApp({
+   apiKey:'AIzaSyD_DBXB2HRAXy4VZajM9_jua5IeYIX6N6o',
+   authDomain:'daily-dairy-96515.firebaseapp.com',
+   databaseURL:'https://daily-dairy-96515-default-rtdb.asia-southeast1.firebasedatabase.app',
+   projectId:'daily-dairy-96515',
+   storageBucket:'daily-dairy-96515.firebasestorage.app',
+   messagingSenderId:'570165048889',
+   appId:'1:570165048889:web:8e39e492beb31cf6983fe8'
+  });
+  firebaseDb=firebase.database();firebaseRef=firebaseDb.ref('dailyDiary');
+ }catch(error){firebaseError(error);return}
+ firebaseRef.once('value').then(function(snapshot){
+  var remote=snapshot.val(),local=normalizeState(S),migrated=false,shouldMigrate=false;
+  if(remote&&typeof remote==='object'){
+   try{shouldMigrate=localStorage.getItem(syncMarker)!=='1'}catch(error){console.error('Could not read sync marker',error)}
+   if(shouldMigrate||localChangesPending){
+    var before=JSON.stringify(normalizeState(remote));
+    S=mergeLocalEntries(remote,local);
+    migrated=JSON.stringify(S)!==before
+   }else S=normalizeState(remote);
+  }else S=local;
+  persistLocal();
+  firebaseReady=true;localChangesPending=false;render();
+  if(!remote||migrated){
+   writeFirebase(function(){
+    try{localStorage.setItem(syncMarker,'1')}catch(error){console.error('Could not store sync marker',error)}
+   })
+  }else{
+   try{localStorage.setItem(syncMarker,'1')}catch(error){console.error('Could not store sync marker',error)}
+   setSyncStatus('synced')
+  }
+  subscribeFirebase()
+ }).catch(firebaseError)
+}
+function save(){
+ persistLocal();
+ if(!firebaseReady){localChangesPending=true;return}
+ if(firebaseTimer)clearTimeout(firebaseTimer);
+ setSyncStatus('saving');
+ firebaseTimer=setTimeout(function(){firebaseTimer=null;writeFirebase()},350)
+}
 var $=function(s){return document.querySelector(s)};
 var pad=function(n){return String(n).padStart(2,'0')};
 var iso=function(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
@@ -349,7 +443,7 @@ function vSet(){return '<div class="settings-layout"><h1>ترتیبات</h1><div
  '<div class="row" style="margin-top:6px"><input id="ndiv'+pi+'" placeholder="نیا ڈویژن (مثلاً ملتان)" onkeydown="if(event.key===\'Enter\')addDiv('+pi+')"><button class="p s" onclick="addDiv('+pi+')">ڈویژن شامل</button></div></details>'}).join('')+'</div>'+
 
  '<div class="card"><h2>پلیٹ فارم</h2><div class="row"><input id="nplatforms" placeholder="نیا نام لکھیں" onkeydown="if(event.key===\'Enter\')addL(\'platforms\')"><button class="p" onclick="addL(\'platforms\')">شامل کریں</button><button class="s" onclick="sortSettings(\'platform\',0)">الف ب ترتیب</button></div>'+S.platforms.map(function(x,i){return settingControl('platform',i,0,x)}).join('')+'</div>'+
- '<div class="card"><h2>بیک اپ</h2><div class="mut">ڈیٹا اسی براؤزر میں محفوظ ہے۔ دوسرے فون یا کمپیوٹر کے لیے بیک اپ کاپی کر کے بحال کریں۔</div><textarea id="bk" placeholder="بیک اپ یہاں آئے گا یا بحال کرنے کے لیے یہاں پیسٹ کریں"></textarea><div class="row" style="margin-top:6px"><button onclick="$(\'#bk\').value=JSON.stringify(S)">بیک اپ دکھائیں</button><button onclick="rest()">بیک اپ بحال کریں</button></div></div></div></div>'}
+ '<div class="card"><h2>بیک اپ</h2><div class="mut">Sync حالت: <span class="sync-status'+(syncState==='error'?' error':'')+'" id="sync-status-settings" role="status" title="'+esc(syncDetail||syncLabel())+'">'+syncLabel()+'</span></div><div class="mut">ڈیٹا اسی براؤزر میں محفوظ رہتا ہے اور Firebase Realtime Database کے ساتھ sync ہوتا ہے۔ جب public rules فعال ہوں تو لنک رکھنے والا کوئی بھی شخص ڈیٹا دیکھ، بدل یا حذف کر سکتا ہے؛ بعد میں login لگائیں۔ دوسرے فون یا کمپیوٹر کے لیے بیک اپ کاپی کر کے بحال کریں۔</div><textarea id="bk" placeholder="بیک اپ یہاں آئے گا یا بحال کرنے کے لیے یہاں پیسٹ کریں"></textarea><div class="row" style="margin-top:6px"><button onclick="$(\'#bk\').value=JSON.stringify(S)">بیک اپ دکھائیں</button><button onclick="rest()">بیک اپ بحال کریں</button></div></div></div></div>'}
 
 function rest(){try{var o=JSON.parse($('#bk').value);if(!Array.isArray(o.entries))throw 0;S=Object.assign({},DEF,o);save();msg='بحال ہو گیا۔'}catch(e){msg='بیک اپ درست نہیں۔'}render()}
 
@@ -359,7 +453,7 @@ function render(){
  $('#nav').innerHTML=
  '<div class="nav-brand"><div class="logo-badge">📒</div><div class="nav-brand-text"><b>روزانہ ورک لوڈ ٹریکر</b><span>DAILY DIARY</span></div></div>'+
  '<div class="nav-links">'+[['today','<i>📅</i>آج'],['follow','<i>🔔</i>فالو اپ'+(fp?' ('+fp+')':'')],['report','<i>📊</i>رپورٹ'],['set','<i>⚙️</i>ترتیبات']].map(function(t){return '<button class="'+(tab===t[0]?'on':'')+'" onclick="go(\''+t[0]+'\')">'+t[1]+'</button>'}).join('')+'</div>'+
- '<div class="nav-actions"><button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں" title="لائٹ / ڈارک تھیم">'+(curDark()?'☀️':'🌙')+'</button></div>'+
+ '<div class="nav-actions"><span class="sync-status'+(syncState==='error'?' error':'')+'" id="sync-status" role="status" title="'+esc(syncDetail||syncLabel())+'">'+syncLabel()+'</span><button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں" title="لائٹ / ڈارک تھیم">'+(curDark()?'☀️':'🌙')+'</button></div>'+
  '<button class="theme-btn" style="display:var(--mob-t,grid)" onclick="toggleTheme()" aria-label="تھیم بدلیں">'+(curDark()?'☀️':'🌙')+'</button>'
 }
 
@@ -385,4 +479,4 @@ function exportXlsx(){
  wb.Workbook={Views:[{RTL:true}]};
  XLSX.writeFile(wb,name+'.xlsx')}
 function alert_(t){msg=t;render()}
-render();
+render();initFirebaseSync();
