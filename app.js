@@ -213,7 +213,7 @@ var parse = function(s) { var a = s.split('-').map(Number); return new Date(a[0]
 var addD = function(s, n) { var d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
 var esc = function(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
 
-var today = iso(new Date()), day = today, tab = 'today', editId = null, delId = null, msg = '', settingEdit = null, openCat = null, openProv = null, sortDrag = null;
+var today = iso(new Date()), day = today, tab = 'today', editId = null, delId = null, msg = '', settingEdit = null, openCat = null, openProv = null, sortDrag = null, todaySearch = '';
 var rp = { mode: 'day', date: today, month: today.slice(0, 7), year: today.slice(0, 4), start: today.slice(0, 7) + '-01', end: today, cat: '', prov: '', div: '', platform: '', emp: '', status: 'all' };
 var MN = ['جنوری', 'فروری', 'مارچ', 'اپریل', 'مئی', 'جون', 'جولائی', 'اگست', 'ستمبر', 'اکتوبر', 'نومبر', 'دسمبر'];
 function fmt(s) { var d = parse(s); return d.getDate() + ' ' + MN[d.getMonth()] + ' ' + d.getFullYear() + ' · ' + ['اتوار', 'پیر', 'منگل', 'بدھ', 'جمعرات', 'جمعہ', 'ہفتہ'][d.getDay()]; }
@@ -221,6 +221,26 @@ function pc(p) { return p === 'واٹس ایپ' ? 'WA' : p === 'جی میل' ? '
 function opts(list, sel) { return list.concat(sel && list.indexOf(sel) < 0 ? [sel] : []).map(function(x) { return '<option value="' + esc(x) + '"' + (x === sel ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join(''); }
 function go(t) { tab = t; msg = ''; render(); scrollTo(0, 0); }
 function setDay(v) { if (v) { day = v; editId = null; render(); } }
+function filterToday(value) {
+  todaySearch = value;
+  var query = String(value || '').trim().toLowerCase(), matches = 0;
+  document.querySelectorAll('#taskTable tr[data-search]').forEach(function(row) {
+    var match = !query || row.getAttribute('data-search').indexOf(query) >= 0;
+    row.hidden = !match;
+    if (match) matches++;
+  });
+  document.querySelectorAll('#taskTable tbody.task-category-group').forEach(function(group) {
+    group.hidden = !group.querySelector('tr[data-search]:not([hidden])');
+  });
+  document.querySelectorAll('#taskTable tbody.task-status-group').forEach(function(group) {
+    var status = group.getAttribute('data-status-group');
+    group.hidden = !document.querySelector('#taskTable tbody.task-category-group[data-status-group="' + status + '"]:not([hidden])');
+  });
+  var count = $('#task-count');
+  if (count) count.textContent = '📋 آج کے کاموں کی فہرست (' + matches + (query ? ' / ' + document.querySelectorAll('#taskTable tr[data-search]').length : '') + ')';
+  var empty = $('#taskSearchEmpty');
+  if (empty) empty.hidden = !(query && matches === 0);
+}
 
 function locLabel(e) {
   if (e.prov && e.div) return e.prov + ' (' + e.div + ')';
@@ -228,10 +248,11 @@ function locLabel(e) {
 }
 
 /* Clean Table Row for Today's Tasks */
-function taskRow(e, idx) {
+function taskRow(e) {
   var fu = e.fu ? '<span class="chip W">' + (e.fdone ? '✓ مکمل' : '📅 ' + esc(e.fdate || 'باقی')) + '</span>' : '<span class="mut">—</span>';
   var loc = locLabel(e);
-  return '<tr class="' + (e.done ? 'is-done' : '') + '">' +
+  var searchable = [e.emp, e.heading, e.desc, catOf(e), e.count].map(function(value) { return String(value || '').toLowerCase(); }).join(' ');
+  return '<tr class="' + (e.done ? 'is-done' : '') + '" data-search="' + esc(searchable) + '">' +
     '<td style="width:40px;text-align:center"><input type="checkbox" aria-label="مکمل" ' + (e.done ? 'checked' : '') + ' onchange="tog(' + e.id + ')"></td>' +
     '<td><div class="task-title">' + esc(e.heading) + '</div>' +
     (e.desc ? '<div class="task-desc">' + esc(e.desc) + '</div>' : '') + '</td>' +
@@ -289,19 +310,24 @@ function vToday() {
   var ediv = editId ? (e.div || '') : (lastDiv || '');
   var pct = L.length ? Math.round(D.length / L.length * 100) : 0;
 
-  // Group entries by Category for clean Table sections
-  var gs = {};
-  L.forEach(function(x) { var k = catOf(x); (gs[k] = gs[k] || []).push(x); });
-  var tableRows = Object.keys(gs).map(function(k) {
-    var a = gs[k];
-    var doneCnt = a.filter(function(x) { return x.done; }).length;
-    return '<tr class="cat-group-row"><td colspan="7"><div class="cat-group-flex"><span>📂 ' + esc(k) + '</span><span>' + doneCnt + ' / ' + a.length + ' مکمل</span></div></td></tr>' +
-      a.map(function(x, i) { return taskRow(x, i); }).join('');
-  }).join('');
+  var tableRows = '';
+  [{ done: false, label: 'باقی ٹاسک' }, { done: true, label: 'مکمل ٹاسک' }].forEach(function(status) {
+    var tasks = L.filter(function(task) { return !!task.done === status.done; });
+    if (!tasks.length) return;
+    var groups = {};
+    tasks.forEach(function(task) { var category = catOf(task); (groups[category] = groups[category] || []).push(task); });
+    var statusKey = status.done ? 'done' : 'pending';
+    tableRows += '<tbody class="task-status-group" data-status-group="' + statusKey + '"><tr class="cat-group-row status-group-row"><td colspan="7">' + status.label + ' (' + tasks.length + ')</td></tr></tbody>';
+    Object.keys(groups).forEach(function(category) {
+      var categoryTasks = groups[category];
+      tableRows += '<tbody class="task-category-group" data-status-group="' + statusKey + '"><tr class="cat-group-row"><td colspan="7"><div class="cat-group-flex"><span>📂 ' + esc(category) + '</span><span>' + categoryTasks.length + ' ٹاسک</span></div></td></tr>' +
+        categoryTasks.map(function(task) { return taskRow(task); }).join('') + '</tbody>';
+    });
+  });
 
   var tableHtml = '<div class="card task-table-card">' +
-    '<div class="task-table-head"><h2>📋 آج کے کاموں کی فہرست (' + L.length + ')</h2><span class="mut">مکمل ہونے پر بائیں چیک باکس پر کلک کریں</span></div>' +
-    '<div class="scroll"><table class="task-table"><thead><tr>' +
+    '<div class="task-table-head"><h2 id="task-count">📋 آج کے کاموں کی فہرست (' + L.length + ')</h2><input class="task-search noprint" type="search" value="' + esc(todaySearch) + '" placeholder="ملازم کوڈ یا مسئلہ تلاش کریں" aria-label="ملازم کوڈ یا مسئلہ تلاش کریں" oninput="filterToday(this.value)"></div>' +
+    '<div class="scroll"><table id="taskTable" class="task-table"><thead><tr>' +
     '<th style="width:40px;text-align:center">✓</th>' +
     '<th>عنوان اور تفصیل</th>' +
     '<th>صوبہ / ڈویژن</th>' +
@@ -309,7 +335,7 @@ function vToday() {
     '<th class="n">تعداد</th>' +
     '<th>فالو اپ</th>' +
     '<th style="text-align:end">عمل</th>' +
-    '</tr></thead><tbody>' + tableRows + '</tbody></table></div></div>';
+    '</tr></thead>' + tableRows + '<tbody><tr id="taskSearchEmpty" hidden><td colspan="7" class="empty">تلاش کے مطابق کوئی ٹاسک نہیں ملا۔</td></tr></tbody></table></div></div>';
 
   return '<div class="today-layout">' +
     '<div class="sticky today-date noprint"><div class="row">' +
@@ -655,6 +681,7 @@ function render() {
     '<div class="nav-links">' + [['today', '<i>📅</i>آج'], ['follow', '<i>🔔</i>فالو اپ' + (fp ? ' (' + fp + ')' : '')], ['report', '<i>📊</i>رپورٹ'], ['set', '<i>⚙️</i>ترتیبات']].map(function(t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" onclick="go(\'' + t[0] + '\')">' + t[1] + '</button>'; }).join('') + '</div>' +
     '<div class="nav-actions"><span class="sync-status' + (syncState === 'error' ? ' error' : '') + '" id="sync-status" role="status" title="' + esc(syncDetail || syncLabel()) + '">' + syncLabel() + '</span><button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں" title="لائٹ / ڈارک تھیم">' + (curDark() ? '☀️' : '🌙') + '</button></div>' +
     '<button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں">' + (curDark() ? '☀️' : '🌙') + '</button>';
+  if (tab === 'today') filterToday(todaySearch);
 }
 
 function repRows(L) {
