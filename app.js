@@ -248,13 +248,13 @@ function locLabel(e) {
 }
 
 /* Clean Table Row for Today's Tasks */
-function taskRow(e) {
+function taskRow(e, number) {
   var fu = e.fu ? '<span class="chip W">' + (e.fdone ? '✓ مکمل' : '📅 ' + esc(e.fdate || 'باقی')) + '</span>' : '<span class="mut">—</span>';
   var loc = locLabel(e);
   var searchable = [e.emp, e.heading, e.desc, catOf(e), e.count].map(function(value) { return String(value || '').toLowerCase(); }).join(' ');
   return '<tr class="' + (e.done ? 'is-done' : '') + '" data-search="' + esc(searchable) + '">' +
     '<td style="width:40px;text-align:center"><input type="checkbox" aria-label="مکمل" ' + (e.done ? 'checked' : '') + ' onchange="tog(' + e.id + ')"></td>' +
-    '<td><div class="task-title">' + esc(e.heading) + '</div>' +
+    '<td><div class="task-title">' + (number ? '<span class="task-number">' + number + '.</span> ' : '') + esc(e.heading) + '</div>' +
     (e.desc ? '<div class="task-desc">' + esc(e.desc) + '</div>' : '') + '</td>' +
     '<td>' + (loc ? '<span class="chip LOC">📍 ' + esc(loc) + '</span>' : '<span class="mut">—</span>') +
     (e.emp ? ' <span class="chip">کوڈ: ' + esc(e.emp) + '</span>' : '') + '</td>' +
@@ -310,7 +310,7 @@ function vToday() {
   var ediv = editId ? (e.div || '') : (lastDiv || '');
   var pct = L.length ? Math.round(D.length / L.length * 100) : 0;
 
-  var tableRows = '';
+  var tableRows = '', nextPendingNumber = 0;
   [{ done: false, label: 'باقی ٹاسک' }, { done: true, label: 'مکمل ٹاسک' }].forEach(function(status) {
     var tasks = L.filter(function(task) { return !!task.done === status.done; });
     if (!tasks.length) return;
@@ -321,7 +321,7 @@ function vToday() {
     Object.keys(groups).forEach(function(category) {
       var categoryTasks = groups[category];
       tableRows += '<tbody class="task-category-group" data-status-group="' + statusKey + '"><tr class="cat-group-row"><td colspan="7"><div class="cat-group-flex"><span>📂 ' + esc(category) + '</span><span>' + categoryTasks.length + ' ٹاسک</span></div></td></tr>' +
-        categoryTasks.map(function(task) { return taskRow(task); }).join('') + '</tbody>';
+        categoryTasks.map(function(task) { return taskRow(task, status.done ? null : ++nextPendingNumber); }).join('') + '</tbody>';
     });
   });
 

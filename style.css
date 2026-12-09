@@ -289,6 +289,7 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) translate(1px, -
 }
 .task-table .status-group-row td { background: var(--field) !important; color: var(--mut); }
 .cat-group-flex { display: flex; justify-content: space-between; align-items: center; }
+.task-number { color: var(--ac); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Completed Row Styling */
 .task-table tr.is-done { background: color-mix(in srgb, var(--acs) 18%, var(--card)); }
