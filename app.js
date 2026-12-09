@@ -28,9 +28,9 @@ var DEF={cats:CATS,provs:PROVS,platforms:['واٹس ایپ','جی میل','فو�
 var S={};try{S=JSON.parse(localStorage.getItem('wt1'))||{}}catch(e){}
 function normalizeState(state){
  var result=Object.assign({},DEF,state||{});
- result.cats=Array.isArray(result.cats)?JSON.parse(JSON.stringify(result.cats)):JSON.parse(JSON.stringify(CATS));
+ result.cats=Array.isArray(result.cats)?result.cats.filter(function(c){return c&&typeof c==='object'&&!Array.isArray(c)}).map(function(c){return Object.assign({},c,{items:Array.isArray(c.items)?c.items.slice():[]})}):JSON.parse(JSON.stringify(CATS));
  if(!Array.isArray(result.provs)||!result.provs.length)result.provs=JSON.parse(JSON.stringify(PROVS));
- else result.provs=JSON.parse(JSON.stringify(result.provs));
+ else result.provs=result.provs.filter(function(p){return p&&typeof p==='object'&&!Array.isArray(p)}).map(function(p){return Object.assign({},p,{divs:Array.isArray(p.divs)?p.divs.slice():[]})});
  if(!Array.isArray(result.platforms))result.platforms=DEF.platforms.slice();
  if(!Array.isArray(result.entries))result.entries=[];
  if(result.headings){if(result.headings.length)result.cats.push({name:'دیگر',items:result.headings});delete result.headings}
@@ -174,7 +174,7 @@ var MN=['جنوری','فروری','مارچ','اپریل','مئی','جون','ج�
 function fmt(s){var d=parse(s);return d.getDate()+' '+MN[d.getMonth()]+' '+d.getFullYear()+' · '+['اتوار','پیر','منگل','بدھ','جمعرات','جمعہ','ہفتہ'][d.getDay()]}
 function pc(p){return p==='واٹس ایپ'?'WA':p==='جی میل'?'GM':p==='فون کال'?'CA':''}
 function opts(list,sel){return list.concat(sel&&list.indexOf(sel)<0?[sel]:[]).map(function(x){return '<option value="'+esc(x)+'"'+(x===sel?' selected':'')+'>'+esc(x)+'</option>'}).join('')}
-function go(t){tab=t;msg='';render()}
+function go(t){tab=t;msg='';render();scrollTo(0,0)}
 function setDay(v){if(v){day=v;editId=null;render()}}
 
 function locLabel(e){
@@ -445,7 +445,7 @@ function vSet(){return '<div class="settings-layout"><h1>ترتیبات</h1><div
  '<div class="card"><h2>پلیٹ فارم</h2><div class="row"><input id="nplatforms" placeholder="نیا نام لکھیں" onkeydown="if(event.key===\'Enter\')addL(\'platforms\')"><button class="p" onclick="addL(\'platforms\')">شامل کریں</button><button class="s" onclick="sortSettings(\'platform\',0)">الف ب ترتیب</button></div>'+S.platforms.map(function(x,i){return settingControl('platform',i,0,x)}).join('')+'</div>'+
  '<div class="card"><h2>بیک اپ</h2><div class="mut">Sync حالت: <span class="sync-status'+(syncState==='error'?' error':'')+'" id="sync-status-settings" role="status" title="'+esc(syncDetail||syncLabel())+'">'+syncLabel()+'</span></div><div class="mut">ڈیٹا اسی براؤزر میں محفوظ رہتا ہے اور Firebase Realtime Database کے ساتھ sync ہوتا ہے۔ جب public rules فعال ہوں تو لنک رکھنے والا کوئی بھی شخص ڈیٹا دیکھ، بدل یا حذف کر سکتا ہے؛ بعد میں login لگائیں۔ دوسرے فون یا کمپیوٹر کے لیے بیک اپ کاپی کر کے بحال کریں۔</div><textarea id="bk" placeholder="بیک اپ یہاں آئے گا یا بحال کرنے کے لیے یہاں پیسٹ کریں"></textarea><div class="row" style="margin-top:6px"><button onclick="$(\'#bk\').value=JSON.stringify(S)">بیک اپ دکھائیں</button><button onclick="rest()">بیک اپ بحال کریں</button></div></div></div></div>'}
 
-function rest(){try{var o=JSON.parse($('#bk').value);if(!Array.isArray(o.entries))throw 0;S=Object.assign({},DEF,o);save();msg='بحال ہو گیا۔'}catch(e){msg='بیک اپ درست نہیں۔'}render()}
+function rest(){try{var o=JSON.parse($('#bk').value);if(!Array.isArray(o.entries))throw 0;S=normalizeState(o);save();msg='بحال ہو گیا۔'}catch(e){msg='بیک اپ درست نہیں۔'}render()}
 
 function render(){
  var fp=S.entries.filter(function(e){return e.fu&&!e.fdone}).length;
