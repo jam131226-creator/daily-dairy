@@ -69,6 +69,8 @@ S = normalizeState(S);
 
 var firebaseDb = null, firebaseRef = null, firebaseReady = false, firebaseTimer = null, localChangesPending = false;
 var syncState = 'connecting', syncDetail = '', syncMarker = 'wt1-firebase-migrated';
+var pendingSyncMarker = 'wt1-firebase-pending', localChangeVersion = 0;
+try { localChangesPending = localStorage.getItem(pendingSyncMarker) === '1'; } catch (e) {}
 
 var lastCat = null, lastProv = '', lastDiv = '';
 function catOf(e) {
@@ -128,13 +130,20 @@ function firebaseError(error) {
 }
 function writeFirebase(onSuccess) {
   if (!firebaseRef || !firebaseReady) return;
+  var version = localChangeVersion, payload = JSON.parse(JSON.stringify(S));
   setSyncStatus('saving');
-  firebaseRef.set(S).then(function() {
-    setSyncStatus('synced');
+  firebaseRef.set(payload).then(function() {
+    if (version === localChangeVersion) {
+      localChangesPending = false;
+      try { localStorage.removeItem(pendingSyncMarker); } catch (error) {
+        console.error('Local sync marker cleanup failed', error);
+      }
+      setSyncStatus('synced');
+    }
     if (onSuccess) onSuccess();
   }, firebaseError);
 }
-function mergeLocalEntries(remote, local) {
+function mergeLocalEntries(remote, local, preserveSettings) {
   var merged = normalizeState(remote), ids = {};
   merged.entries.forEach(function(entry) { if (entry && entry.id != null) ids[String(entry.id)] = true; });
   local.entries.forEach(function(entry) {
@@ -143,6 +152,25 @@ function mergeLocalEntries(remote, local) {
       ids[String(entry.id)] = true;
     }
   });
+  if (preserveSettings) {
+    local.cats.forEach(function(category) {
+      var existing = merged.cats.find(function(item) { return item.name === category.name; });
+      if (!existing) merged.cats.push(category);
+      else category.items.forEach(function(item) {
+        if (existing.items.indexOf(item) < 0) existing.items.push(item);
+      });
+    });
+    local.provs.forEach(function(province) {
+      var existing = merged.provs.find(function(item) { return item.name === province.name; });
+      if (!existing) merged.provs.push(province);
+      else province.divs.forEach(function(division) {
+        if (existing.divs.indexOf(division) < 0) existing.divs.push(division);
+      });
+    });
+    local.platforms.forEach(function(platform) {
+      if (merged.platforms.indexOf(platform) < 0) merged.platforms.push(platform);
+    });
+  }
   return merged;
 }
 function subscribeFirebase() {
@@ -179,15 +207,14 @@ function initFirebaseSync() {
       try { shouldMigrate = localStorage.getItem(syncMarker) !== '1'; } catch (error) {}
       if (shouldMigrate || localChangesPending) {
         var before = JSON.stringify(normalizeState(remote));
-        S = mergeLocalEntries(remote, local);
+        S = mergeLocalEntries(remote, local, localChangesPending);
         migrated = JSON.stringify(S) !== before;
       } else S = normalizeState(remote);
     } else S = local;
     persistLocal();
     firebaseReady = true;
-    localChangesPending = false;
     render();
-    if (!remote || migrated) {
+    if (!remote || migrated || localChangesPending) {
       writeFirebase(function() {
         try { localStorage.setItem(syncMarker, '1'); } catch (error) {}
       });
@@ -199,7 +226,13 @@ function initFirebaseSync() {
   }).catch(firebaseError);
 }
 function save() {
+  localChangesPending = true;
+  localChangeVersion++;
   persistLocal();
+  try { localStorage.setItem(pendingSyncMarker, '1'); } catch (error) {
+    console.error('Local sync marker save failed', error);
+    setSyncStatus('error', 'مقامی براؤزر storage میں sync کی حالت محفوظ نہیں ہو سکی');
+  }
   if (!firebaseReady) { localChangesPending = true; return; }
   if (firebaseTimer) clearTimeout(firebaseTimer);
   setSyncStatus('saving');
