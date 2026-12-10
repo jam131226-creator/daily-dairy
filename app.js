@@ -36,10 +36,15 @@ var PROVS = [
   { name: 'اسلام آباد', divs: ['وفاقی دارالحکومت'] }
 ];
 
-var DEF = { cats: CATS, provs: PROVS, platforms: ['واٹس ایپ', 'جی میل', 'فون کال', 'دیگر'], entries: [] };
+var DEF = { cats: CATS, provs: PROVS, platforms: ['واٹس ایپ', 'جی میل', 'فون کال', 'دیگر'], entries: [], routines: [] };
 var S = {};
 try { S = JSON.parse(localStorage.getItem('wt1')) || {}; } catch (e) {}
 
+function validISODate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return false;
+  var parts = value.split('-').map(Number), date = new Date(parts[0], parts[1] - 1, parts[2]);
+  return date.getFullYear() === parts[0] && date.getMonth() === parts[1] - 1 && date.getDate() === parts[2];
+}
 function normalizeState(state) {
   var result = Object.assign({}, DEF, state || {});
   result.cats = Array.isArray(result.cats)
@@ -59,6 +64,21 @@ function normalizeState(state) {
   if (!result.platforms.length) result.platforms = DEF.platforms.slice();
 
   if (!Array.isArray(result.entries)) result.entries = [];
+  result.routines = Array.isArray(result.routines)
+    ? result.routines.filter(function(r) {
+      return r && typeof r === 'object' && typeof r.id === 'number' && isFinite(r.id) &&
+        typeof r.cat === 'string' && typeof r.heading === 'string' &&
+        ['daily', 'weekly', 'monthly', 'yearly'].indexOf(r.frequency) >= 0 &&
+        validISODate(r.startDate) &&
+        (r.frequency !== 'weekly' || (Array.isArray(r.weekdays) && r.weekdays.some(function(day) { return Number.isInteger(day) && day >= 0 && day <= 6; }))) &&
+        ((r.frequency !== 'monthly' && r.frequency !== 'yearly') || (Number.isInteger(Number(r.dayOfMonth)) && Number(r.dayOfMonth) >= 1 && Number(r.dayOfMonth) <= 31)) &&
+        (r.frequency !== 'yearly' || (Number.isInteger(Number(r.month)) && Number(r.month) >= 1 && Number(r.month) <= 12));
+    }).map(function(r) {
+      return Object.assign({}, r, {
+        weekdays: Array.isArray(r.weekdays) ? r.weekdays.filter(function(day) { return Number.isInteger(day) && day >= 0 && day <= 6; }) : []
+      });
+    })
+    : [];
   if (result.headings) {
     if (result.headings.length) result.cats.push({ name: 'دیگر', items: result.headings });
     delete result.headings;
@@ -144,15 +164,30 @@ function writeFirebase(onSuccess) {
   }, firebaseError);
 }
 function mergeLocalEntries(remote, local, preserveSettings) {
-  var merged = normalizeState(remote), ids = {};
-  merged.entries.forEach(function(entry) { if (entry && entry.id != null) ids[String(entry.id)] = true; });
+  var merged = normalizeState(remote), ids = {}, routineRuns = {};
+  merged.entries.forEach(function(entry, index) {
+    if (entry && entry.id != null) ids[String(entry.id)] = true;
+    if (entry && entry.routineId != null) routineRuns[String(entry.routineId) + '|' + entry.date] = index;
+  });
   local.entries.forEach(function(entry) {
-    if (entry && entry.id != null && !ids[String(entry.id)]) {
+    var routineKey = entry && entry.routineId != null ? String(entry.routineId) + '|' + entry.date : null;
+    if (routineKey && Object.prototype.hasOwnProperty.call(routineRuns, routineKey)) {
+      if (preserveSettings) {
+        var index = routineRuns[routineKey], remoteEntry = merged.entries[index];
+        merged.entries[index] = Object.assign({}, remoteEntry, entry, { id: remoteEntry.id });
+      }
+    } else if (entry && entry.id != null && !ids[String(entry.id)]) {
       merged.entries.push(entry);
       ids[String(entry.id)] = true;
+      if (routineKey) routineRuns[routineKey] = merged.entries.length - 1;
     }
   });
   if (preserveSettings) {
+    local.routines.forEach(function(routine) {
+      var index = merged.routines.findIndex(function(item) { return item.id === routine.id; });
+      if (index < 0) merged.routines.push(routine);
+      else merged.routines[index] = routine;
+    });
     local.cats.forEach(function(category) {
       var existing = merged.cats.find(function(item) { return item.name === category.name; });
       if (!existing) merged.cats.push(category);
@@ -179,6 +214,16 @@ function subscribeFirebase() {
     if (!value || typeof value !== 'object') return;
     var incoming = normalizeState(value);
     if (JSON.stringify(incoming) === JSON.stringify(S)) return;
+    if (localChangesPending) {
+      S = mergeLocalEntries(incoming, normalizeState(S), true);
+      localChangeVersion++;
+      persistLocal();
+      render();
+      if (firebaseTimer) clearTimeout(firebaseTimer);
+      setSyncStatus('saving');
+      firebaseTimer = setTimeout(function() { firebaseTimer = null; writeFirebase(); }, 350);
+      return;
+    }
     if (firebaseTimer) { clearTimeout(firebaseTimer); firebaseTimer = null; }
     S = incoming;
     persistLocal();
@@ -211,6 +256,8 @@ function initFirebaseSync() {
         migrated = JSON.stringify(S) !== before;
       } else S = normalizeState(remote);
     } else S = local;
+    if (ensureRoutineEntries(today)) save();
+    if (migrated && !localChangesPending) save();
     persistLocal();
     firebaseReady = true;
     render();
@@ -244,10 +291,82 @@ var pad = function(n) { return String(n).padStart(2, '0'); };
 var iso = function(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
 var parse = function(s) { var a = s.split('-').map(Number); return new Date(a[0], a[1] - 1, a[2]); };
 var addD = function(s, n) { var d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
+function routineDueOn(routine, date) {
+  if (!routine || routine.deleted || date < routine.startDate) return false;
+  var d = parse(date), dayOfMonth, month;
+  if (routine.frequency === 'daily') return true;
+  if (routine.frequency === 'weekly') return routine.weekdays.indexOf(d.getDay()) >= 0;
+  if (routine.frequency === 'monthly') {
+    dayOfMonth = Math.min(Number(routine.dayOfMonth) || 1, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate());
+    return d.getDate() === dayOfMonth;
+  }
+  if (routine.frequency === 'yearly') {
+    month = Number(routine.month) - 1;
+    if (d.getMonth() !== month) return false;
+    dayOfMonth = Math.min(Number(routine.dayOfMonth) || 1, new Date(d.getFullYear(), month + 1, 0).getDate());
+    return d.getDate() === dayOfMonth;
+  }
+  return false;
+}
+function ensureRoutineEntries(until) {
+  var existing = {}, ids = {}, nextId = Date.now(), created = false;
+  S.entries.forEach(function(entry) {
+    if (entry.id != null) ids[String(entry.id)] = true;
+    if (entry.routineId != null) existing[String(entry.routineId) + '|' + entry.date] = true;
+  });
+  S.routines.forEach(function(routine) {
+    if (routine.deleted) return;
+    for (var date = routine.startDate; date <= until; date = addD(date, 1)) {
+      var key = String(routine.id) + '|' + date;
+      if (!routineDueOn(routine, date) || existing[key]) continue;
+      while (ids[String(nextId)]) nextId++;
+      var id = nextId++;
+      ids[String(id)] = true;
+      S.entries.push({
+        id: id,
+        routineId: routine.id,
+        routineFrequency: routine.frequency,
+        date: date,
+        cat: routine.cat,
+        heading: routine.heading,
+        prov: '',
+        div: '',
+        emp: '',
+        desc: '',
+        count: 1,
+        fu: false,
+        fdone: false,
+        fnote: '',
+        done: false
+      });
+      existing[key] = true;
+      created = true;
+    }
+  });
+  return created;
+}
+function routineFrequencyLabel(frequency) {
+  var item = ROUTINE_FREQUENCIES.find(function(x) { return x.id === frequency; });
+  return item ? item.label : 'روٹین';
+}
+function routineScheduleLabel(routine) {
+  if (routine.frequency === 'daily') return 'ہر روز';
+  if (routine.frequency === 'weekly') return 'ہر ہفتے: ' + routine.weekdays.map(function(day) { return WEEKDAYS[day]; }).join('، ');
+  if (routine.frequency === 'monthly') return 'ہر مہینے کی ' + routine.dayOfMonth + ' تاریخ (مختصر مہینے میں آخری دن)';
+  return 'ہر سال ' + MN[(Number(routine.month) || 1) - 1] + ' کی ' + routine.dayOfMonth + ' تاریخ (تاریخ نہ ہونے پر آخری دن)';
+}
 var esc = function(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
 
 var today = iso(new Date()), day = today, tab = 'today', editId = null, delId = null, msg = '', settingEdit = null, openCat = null, openProv = null, sortDrag = null, todaySearch = '';
-var rp = { mode: 'day', date: today, month: today.slice(0, 7), year: today.slice(0, 4), start: today.slice(0, 7) + '-01', end: today, cat: '', prov: '', div: '', platform: '', emp: '', status: 'all' };
+var routineEditId = null, routineDeleteId = null, routineMsg = '';
+var WEEKDAYS = ['اتوار', 'پیر', 'منگل', 'بدھ', 'جمعرات', 'جمعہ', 'ہفتہ'];
+var ROUTINE_FREQUENCIES = [
+  { id: 'daily', label: 'روزانہ' },
+  { id: 'weekly', label: 'ہفتہ وار' },
+  { id: 'monthly', label: 'ماہانہ' },
+  { id: 'yearly', label: 'سالانہ' }
+];
+var rp = { mode: 'day', date: today, month: today.slice(0, 7), year: today.slice(0, 4), start: today.slice(0, 7) + '-01', end: today, cat: '', prov: '', div: '', platform: '', emp: '', frequency: '', status: 'all' };
 var MN = ['جنوری', 'فروری', 'مارچ', 'اپریل', 'مئی', 'جون', 'جولائی', 'اگست', 'ستمبر', 'اکتوبر', 'نومبر', 'دسمبر'];
 function fmt(s) { var d = parse(s); return d.getDate() + ' ' + MN[d.getMonth()] + ' ' + d.getFullYear() + ' · ' + ['اتوار', 'پیر', 'منگل', 'بدھ', 'جمعرات', 'جمعہ', 'ہفتہ'][d.getDay()]; }
 function pc(p) { return p === 'واٹس ایپ' ? 'WA' : p === 'جی میل' ? 'GM' : p === 'فون کال' ? 'CA' : ''; }
@@ -284,10 +403,11 @@ function locLabel(e) {
 function taskRow(e, number) {
   var fu = e.fu ? '<span class="chip W">' + (e.fdone ? '✓ مکمل' : '📅 ' + esc(e.fdate || 'باقی')) + '</span>' : '<span class="mut">—</span>';
   var loc = locLabel(e);
-  var searchable = [e.emp, e.heading, e.desc, catOf(e), e.count].map(function(value) { return String(value || '').toLowerCase(); }).join(' ');
+  var searchable = [e.emp, e.heading, e.desc, catOf(e), e.count].concat(e.routineId != null ? [routineFrequencyLabel(e.routineFrequency)] : []).map(function(value) { return String(value || '').toLowerCase(); }).join(' ');
   return '<tr class="' + (e.done ? 'is-done' : '') + '" data-search="' + esc(searchable) + '">' +
     '<td style="width:40px;text-align:center"><input type="checkbox" aria-label="مکمل" ' + (e.done ? 'checked' : '') + ' onchange="tog(' + e.id + ')"></td>' +
-    '<td><div class="task-title">' + (number ? '<span class="task-number">' + number + '.</span> ' : '') + esc(e.heading) + '</div>' +
+    '<td><div class="task-title">' + (number ? '<span class="task-number">' + number + '.</span> ' : '') + esc(e.heading) +
+    (e.routineId != null ? ' <span class="chip">' + esc(routineFrequencyLabel(e.routineFrequency)) + '</span>' : '') + '</div>' +
     (e.desc ? '<div class="task-desc">' + esc(e.desc) + '</div>' : '') + '</td>' +
     '<td>' + (loc ? '<span class="chip LOC">📍 ' + esc(loc) + '</span>' : '<span class="mut">—</span>') +
     (e.emp ? ' <span class="chip">کوڈ: ' + esc(e.emp) + '</span>' : '') + '</td>' +
@@ -296,7 +416,7 @@ function taskRow(e, number) {
     '<td>' + fu + '</td>' +
     '<td style="text-align:end;white-space:nowrap"><div class="tbl-actions noprint">' +
     '<button class="icon-btn" onclick="edit(' + e.id + ')" title="ترمیم">✏️ ترمیم</button>' +
-    '<button class="icon-btn del" onclick="del(' + e.id + ')" title="حذف">' + (delId === e.id ? '⚠️ پکا حذف؟' : '🗑️') + '</button>' +
+    (e.routineId == null ? '<button class="icon-btn del" onclick="del(' + e.id + ')" title="حذف">' + (delId === e.id ? '⚠️ پکا حذف؟' : '🗑️') + '</button>' : '') +
     '</div></td></tr>';
 }
 
@@ -336,12 +456,18 @@ function addE() {
 
 function vToday() {
   var L = S.entries.filter(function(e) { return e.date === day; }), D = L.filter(function(e) { return e.done; });
+  var overdueRoutines = S.entries.filter(function(e) { return e.routineId != null && e.date < day && !e.done; });
   var solved = D.reduce(function(a, e) { return a + e.count; }, 0);
   var e = S.entries.find(function(x) { return x.id === editId; }) || {};
   var ec = e.heading ? catOf(e) : (lastCat || S.cats[0].name);
   var ep = editId ? (e.prov || '') : (lastProv || '');
   var ediv = editId ? (e.div || '') : (lastDiv || '');
   var pct = L.length ? Math.round(D.length / L.length * 100) : 0;
+  var overdueHtml = overdueRoutines.length
+    ? '<div class="card routine-overdue"><h2>پچھلے باقی روٹین ٹاسک (' + overdueRoutines.length + ')</h2>' + overdueRoutines.map(function(task) {
+      return '<div class="row"><label class="chk"><input type="checkbox" onchange="tog(' + task.id + ')"> ' + esc(task.heading) + '</label><span class="mut">مقررہ تاریخ: ' + esc(task.date) + '</span><button class="s" onclick="edit(' + task.id + ')">تفصیل</button></div>';
+    }).join('') + '</div>'
+    : '';
 
   var tableRows = '', nextPendingNumber = 0;
   [{ done: false, label: 'باقی ٹاسک' }, { done: true, label: 'مکمل ٹاسک' }].forEach(function(status) {
@@ -384,6 +510,7 @@ function vToday() {
     '<div><b>' + solved + '</b>حل شدہ مسائل</div></div>' +
     '<div class="progress"><div class="bar big"><i style="width:' + pct + '%"></i></div><div class="mut">' + pct + '٪ مکمل</div></div></div></div>' +
 
+    overdueHtml +
     '<div class="card noprint entry-form"><h2>' + (editId ? '✏️ اندراج میں ترمیم' : '➕ نیا اندراج شامل کریں') + '</h2>' +
     '<div class="form-box"><div class="form-box-head">1️⃣ کام کی نوعیت</div>' +
     '<label>ٹاسک (زمرہ)</label><select id="fcat" onchange="setCat(this.value)">' + S.cats.map(function(c) { return '<option value="' + esc(c.name) + '"' + (c.name === ec ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + (ec && !S.cats.some(function(c) { return c.name === ec; }) ? '<option selected>' + esc(ec) + '</option>' : '') + '</select>' +
@@ -418,6 +545,119 @@ function vFollow() {
       '<div class="row" style="margin-top:6px"><input type="date" value="' + esc(e.fdate) + '" onchange="fuSet(' + e.id + ',\'fdate\',this.value)" aria-label="فالو اپ تاریخ"><input placeholder="فالو اپ نوٹ" value="' + esc(e.fnote) + '" onchange="fuSet(' + e.id + ',\'fnote\',this.value)"><button class="' + (e.fdone ? '' : 'p') + '" onclick="fuSet(' + e.id + ',\'fdone\',' + !e.fdone + ')">' + (e.fdone ? 'دوبارہ کھولیں' : 'فالو اپ مکمل') + '</button></div></div>';
   };
   return '<div class="follow-layout"><h1>فالو اپ ریکارڈ</h1><section class="follow-column"><h2>زیر التوا (' + P.length + ')</h2>' + (P.length ? P.map(f).join('') : '<div class="card empty">کوئی فالو اپ باقی نہیں۔</div>') + '</section><section class="follow-column"><h2>مکمل (' + C.length + ')</h2>' + (C.length ? C.map(f).join('') : '<div class="card empty">ابھی کوئی نہیں۔</div>') + '</section></div>';
+}
+
+function routineScheduleFields(frequency, routine) {
+  routine = routine || {};
+  if (frequency === 'weekly') {
+    return '<label>ہفتے کے دن منتخب کریں</label><div class="routine-weekdays">' + WEEKDAYS.map(function(name, index) {
+      return '<label class="routine-day"><input type="checkbox" name="routineWeekday" value="' + index + '"' + ((routine.weekdays || []).indexOf(index) >= 0 ? ' checked' : '') + '> ' + name + '</label>';
+    }).join('') + '</div>';
+  }
+  if (frequency === 'monthly') {
+    return '<label>ہر مہینے کی تاریخ</label><input id="routineDayOfMonth" type="number" min="1" max="31" value="' + (routine.dayOfMonth || 1) + '"><div class="mut">اگر مہینے میں یہ تاریخ نہ ہو تو آخری دن کام آئے گا۔</div>';
+  }
+  if (frequency === 'yearly') {
+    return '<div class="row"><div><label>مہینہ</label><select id="routineMonth">' + MN.map(function(name, index) {
+      return '<option value="' + (index + 1) + '"' + (Number(routine.month || 1) === index + 1 ? ' selected' : '') + '>' + name + '</option>';
+    }).join('') + '</select></div><div><label>تاریخ</label><input id="routineDayOfMonth" type="number" min="1" max="31" value="' + (routine.dayOfMonth || 1) + '"></div></div><div class="mut">اگر منتخب مہینے میں یہ تاریخ نہ ہو تو آخری دن کام آئے گا۔</div>';
+  }
+  return '<div class="mut">یہ ٹاسک ہر روز مقررہ فہرست میں شامل ہوگا۔</div>';
+}
+function setRoutineHeadings(category) {
+  $('#routineHeading').innerHTML = opts(itemsOf(category), '');
+}
+function updateRoutineSchedule() {
+  var frequency = $('#routineFrequency').value;
+  $('#routineSchedule').innerHTML = routineScheduleFields(frequency, null);
+}
+function startRoutineEdit(id) {
+  routineEditId = id;
+  routineDeleteId = null;
+  routineMsg = '';
+  render();
+}
+function cancelRoutineEdit() {
+  routineEditId = null;
+  routineMsg = '';
+  render();
+}
+function saveRoutine() {
+  var category = $('#routineCategory').value, heading = $('#routineHeading').value;
+  var frequency = $('#routineFrequency').value, startDate = $('#routineStartDate').value;
+  if (!category || !heading || !startDate) { routineMsg = 'ٹاسک، عنوان اور شروع ہونے کی تاریخ منتخب کریں۔'; render(); return; }
+  var routine = {
+    id: routineEditId,
+    cat: category,
+    heading: heading,
+    frequency: frequency,
+    startDate: startDate,
+    weekdays: [],
+    month: null,
+    dayOfMonth: null
+  };
+  if (frequency === 'weekly') {
+    routine.weekdays = Array.prototype.slice.call(document.querySelectorAll('input[name="routineWeekday"]:checked')).map(function(input) { return Number(input.value); });
+    if (!routine.weekdays.length) { routineMsg = 'ہفتے کا کم از کم ایک دن منتخب کریں۔'; render(); return; }
+  } else if (frequency === 'monthly' || frequency === 'yearly') {
+    routine.dayOfMonth = Number($('#routineDayOfMonth').value);
+    if (!Number.isInteger(routine.dayOfMonth) || routine.dayOfMonth < 1 || routine.dayOfMonth > 31) {
+      routineMsg = 'تاریخ 1 سے 31 کے درمیان منتخب کریں۔'; render(); return;
+    }
+    if (frequency === 'yearly') routine.month = Number($('#routineMonth').value);
+  }
+  if (routineEditId === null) {
+    routine.id = Date.now();
+    while (S.routines.some(function(item) { return item.id === routine.id; })) routine.id++;
+    S.routines.push(routine);
+  } else {
+    var existing = S.routines.find(function(item) { return item.id === routineEditId; });
+    if (!existing) { routineMsg = 'یہ روٹین ٹاسک دستیاب نہیں۔'; routineEditId = null; render(); return; }
+    Object.assign(existing, routine);
+  }
+  ensureRoutineEntries(today);
+  routineEditId = null;
+  routineMsg = '';
+  routineDeleteId = null;
+  save();
+  render();
+  toast('روٹین ٹاسک محفوظ ہو گیا');
+}
+function deleteRoutine(id) {
+  if (routineDeleteId !== id) {
+    routineDeleteId = id;
+    render();
+    setTimeout(function() { if (routineDeleteId === id) { routineDeleteId = null; render(); } }, 3000);
+    return;
+  }
+  var routine = S.routines.find(function(item) { return item.id === id; });
+  if (routine) routine.deleted = true;
+  routineDeleteId = null;
+  if (routineEditId === id) routineEditId = null;
+  save();
+  render();
+}
+function vRoutines() {
+  var editing = routineEditId === null ? null : S.routines.find(function(item) { return item.id === routineEditId; });
+  var category = editing ? editing.cat : S.cats[0].name;
+  var frequency = editing ? editing.frequency : 'daily';
+  var routineRows = ROUTINE_FREQUENCIES.map(function(item) {
+    var routines = S.routines.filter(function(routine) { return !routine.deleted && routine.frequency === item.id; });
+    return '<section><h2>' + item.label + ' (' + routines.length + ')</h2>' + (routines.length ? routines.map(function(routine) {
+      var pending = S.entries.filter(function(entry) { return entry.routineId === routine.id && !entry.done; }).length;
+      return '<div class="card routine-card"><div><b>' + esc(routine.heading) + '</b> <span class="chip">' + esc(routine.cat) + '</span><div class="mut">' + esc(routineScheduleLabel(routine)) + ' · آغاز: ' + esc(routine.startDate) + ' · باقی وقوعات: ' + pending + '</div></div><div class="row"><button class="s" onclick="startRoutineEdit(' + routine.id + ')">ترمیم</button><button class="s d" onclick="deleteRoutine(' + routine.id + ')">' + (routineDeleteId === routine.id ? 'پکا حذف؟' : 'حذف') + '</button></div></div>';
+    }).join('') : '<div class="card empty">اس دورانیے کا کوئی ٹاسک نہیں۔</div>') + '</section>';
+  }).join('');
+  return '<div class="routine-layout"><h1>دورانیہ وار ٹاسک</h1><div class="mut">یہاں بنائے گئے ٹاسک مقررہ تاریخ پر آج کی فہرست میں خود شامل ہوں گے۔ مکمل یا باقی رہ جانے والے ہر دن کے کام کا الگ ریکارڈ ہوگا۔ حذف کرنے سے آئندہ اندراج رکیں گے؛ پرانے ریکارڈ محفوظ رہیں گے۔</div>' +
+    '<div class="card"><h2>' + (editing ? 'روٹین ٹاسک میں ترمیم' : 'نیا روٹین ٹاسک') + '</h2><div class="row"><div><label>ٹاسک (زمرہ)</label><select id="routineCategory" onchange="setRoutineHeadings(this.value)">' + S.cats.map(function(item) {
+      return '<option value="' + esc(item.name) + '"' + (item.name === category ? ' selected' : '') + '>' + esc(item.name) + '</option>';
+    }).join('') + '</select></div><div><label>عنوان</label><select id="routineHeading">' + opts(itemsOf(category), editing ? editing.heading : '') + '</select></div></div>' +
+    '<div class="row" style="margin-top:8px"><div><label>دورانیہ</label><select id="routineFrequency" onchange="updateRoutineSchedule()">' + ROUTINE_FREQUENCIES.map(function(item) {
+      return '<option value="' + item.id + '"' + (frequency === item.id ? ' selected' : '') + '>' + item.label + '</option>';
+    }).join('') + '</select></div><div><label>شروع ہونے کی تاریخ</label><input id="routineStartDate" type="date" value="' + (editing ? editing.startDate : today) + '"></div></div>' +
+    '<div id="routineSchedule" style="margin-top:8px">' + routineScheduleFields(frequency, editing) + '</div><div class="mut" style="margin-top:8px">شروع ہونے کی تاریخ سے آج تک کے مقررہ دن بھی باقی اندراجات میں شامل ہوں گے۔</div><div id="msg">' + esc(routineMsg) + '</div>' +
+    '<div class="row"><button class="p" onclick="saveRoutine()">' + (editing ? 'تبدیلی محفوظ کریں' : 'روٹین شامل کریں') + '</button>' + (editing ? '<button onclick="cancelRoutineEdit()">منسوخ</button>' : '') + '</div></div>' +
+    '<div class="routine-groups">' + routineRows + '</div></div>';
 }
 
 function wStart(s) { var d = parse(s); d.setDate(d.getDate() - (d.getDay() + 1) % 7); return iso(d); }
@@ -470,6 +710,7 @@ function reportEntries(r) {
   return S.entries.filter(function(e) {
     if (e.date < r[0] || e.date > r[1]) return false;
     if (rp.cat && catOf(e) !== rp.cat) return false;
+    if (rp.frequency && e.routineFrequency !== rp.frequency) return false;
     if (rp.prov && (e.prov || '') !== rp.prov) return false;
     if (rp.div && (e.div || '') !== rp.div) return false;
     if (rp.platform && e.platform !== rp.platform) return false;
@@ -495,7 +736,7 @@ function reportDetails(L) {
   return '<div class="card scroll report-details"><h2>تفصیلی اندراجات (' + L.length + ')</h2><table><thead><tr><th>تاریخ</th><th>صوبہ / ڈویژن</th><th>ٹاسک و عنوان</th><th>پلیٹ فارم</th><th>کوڈ</th><th class="n">تعداد</th><th>حالت</th><th>فالو اپ</th></tr></thead><tbody>' +
     L.slice().sort(function(a, b) { return a.date === b.date ? (a.id || 0) - (b.id || 0) : a.date < b.date ? 1 : -1; }).map(function(e) {
       var loc = locLabel(e);
-      return '<tr><td>' + esc(e.date) + '</td><td>' + esc(loc || '—') + '</td><td><div class="mut" style="font-size:.78rem">' + esc(catOf(e)) + '</div><b>' + esc(e.heading) + '</b>' + (e.desc ? '<div class="mut">' + esc(e.desc) + '</div>' : '') + (e.fnote ? '<div class="mut">نوٹ: ' + esc(e.fnote) + '</div>' : '') + '</td><td>' + esc(e.platform) + '</td><td>' + esc(e.emp || '—') + '</td><td class="n">' + (Number(e.count) || 1) + '</td><td>' + (e.done ? 'مکمل' : 'باقی') + '</td><td>' + (e.fu ? (e.fdone ? 'مکمل' : esc(e.fdate || 'باقی')) : '—') + '</td></tr>';
+      return '<tr><td>' + esc(e.date) + '</td><td>' + esc(loc || '—') + '</td><td><div class="mut" style="font-size:.78rem">' + esc(catOf(e)) + (e.routineFrequency ? ' · ' + routineFrequencyLabel(e.routineFrequency) : '') + '</div><b>' + esc(e.heading) + '</b>' + (e.desc ? '<div class="mut">' + esc(e.desc) + '</div>' : '') + (e.fnote ? '<div class="mut">نوٹ: ' + esc(e.fnote) + '</div>' : '') + '</td><td>' + esc(e.platform) + '</td><td>' + esc(e.emp || '—') + '</td><td class="n">' + (Number(e.count) || 1) + '</td><td>' + (e.done ? 'مکمل' : 'باقی') + '</td><td>' + (e.fu ? (e.fdone ? 'مکمل' : esc(e.fdate || 'باقی')) : '—') + '</td></tr>';
     }).join('') +
     '</tbody></table></div>';
 }
@@ -520,6 +761,7 @@ function vReport() {
     '<div><label>صوبہ</label><select onchange="setR(\'prov\',this.value)"><option value="">تمام صوبے</option>' + S.provs.map(function(p) { return '<option value="' + esc(p.name) + '"' + (rp.prov === p.name ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select></div>' +
     '<div><label>ڈویژن</label><select onchange="setR(\'div\',this.value)"><option value="">تمام ڈویژنز</option>' + provDivs.map(function(d) { return '<option value="' + esc(d) + '"' + (rp.div === d ? ' selected' : '') + '>' + esc(d) + '</option>'; }).join('') + '</select></div>' +
     '<div><label>ٹاسک</label><select onchange="setR(\'cat\',this.value)"><option value="">تمام ٹاسک</option>' + S.cats.map(function(c) { return '<option value="' + esc(c.name) + '"' + (rp.cat === c.name ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></div>' +
+    '<div><label>دورانیہ</label><select onchange="setR(\'frequency\',this.value)"><option value="">تمام دورانیے</option>' + ROUTINE_FREQUENCIES.map(function(item) { return '<option value="' + item.id + '"' + (rp.frequency === item.id ? ' selected' : '') + '>' + item.label + '</option>'; }).join('') + '</select></div>' +
     '<div><label>پلیٹ فارم</label><select onchange="setR(\'platform\',this.value)"><option value="">تمام پلیٹ فارم</option>' + availablePlatforms.map(function(p) { return '<option value="' + esc(p) + '"' + (rp.platform === p ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') + '</select></div>' +
     '<div><label>ملازم کوڈ</label><input value="' + esc(rp.emp) + '" placeholder="کوڈ..." onchange="setR(\'emp\',this.value)"></div>' +
     '<div><label>حالت</label><select onchange="setR(\'status\',this.value)"><option value="all"' + (rp.status === 'all' ? ' selected' : '') + '>تمام</option><option value="done"' + (rp.status === 'done' ? ' selected' : '') + '>مکمل</option><option value="pending"' + (rp.status === 'pending' ? ' selected' : '') + '>باقی</option></select></div></div></div>';
@@ -596,11 +838,13 @@ function saveSetting(type, ci, ii) {
     if (S.cats.some(function(x, i) { return i !== ci && x.name === value; })) { msg = 'اس نام کا ٹاسک پہلے سے موجود ہے۔'; render(); return; }
     if (rp.cat === old) rp.cat = value;
     S.entries.forEach(function(e) { if (e.cat === old || (!e.cat && catOf(e) === old)) e.cat = value; });
+    S.routines.forEach(function(routine) { if (routine.cat === old) routine.cat = value; });
     c.name = value;
   } else if (type === 'item') {
     var cat = S.cats[ci], oldHeading = cat.items[ii], oldCat = cat.name;
     if (cat.items.some(function(x, i) { return i !== ii && x === value; })) { msg = 'یہ عنوان اس ٹاسک میں پہلے سے موجود ہے۔'; render(); return; }
     S.entries.forEach(function(e) { if (e.heading === oldHeading && (e.cat === oldCat || (!e.cat && catOf(e) === oldCat))) e.heading = value; });
+    S.routines.forEach(function(routine) { if (routine.heading === oldHeading && routine.cat === oldCat) routine.heading = value; });
     cat.items[ii] = value;
   } else {
     var oldPlatform = S.platforms[ci];
@@ -620,11 +864,20 @@ function deleteSetting(type, ci, ii) {
   if (delId !== key) { delId = key; if (type === 'item' || type === 'category') openCat = ci; render(); setTimeout(function() { if (delId === key) { delId = null; render(); } }, 3000); return; }
   if (type === 'category') {
     if (S.cats.length < 2) { msg = 'کم از کم ایک ٹاسک ضروری ہے۔'; delId = null; render(); return; }
+    if (S.routines.some(function(routine) { return !routine.deleted && routine.cat === S.cats[ci].name; })) {
+      msg = 'اس ٹاسک کے روٹین پہلے منتقل یا حذف کریں۔'; delId = null; render(); return;
+    }
     var removedCat = S.cats.splice(ci, 1)[0];
     if (rp.cat === removedCat.name) rp.cat = '';
     if (lastCat === removedCat.name) lastCat = S.cats[0].name;
     openCat = null;
-  } else if (type === 'item') { S.cats[ci].items.splice(ii, 1); openCat = ci; }
+  } else if (type === 'item') {
+    if (S.routines.some(function(routine) { return !routine.deleted && routine.cat === S.cats[ci].name && routine.heading === S.cats[ci].items[ii]; })) {
+      msg = 'اس عنوان کا روٹین پہلے حذف کریں یا دوسرا عنوان منتخب کریں۔'; delId = null; render(); return;
+    }
+    S.cats[ci].items.splice(ii, 1);
+    openCat = ci;
+  }
   else {
     if (S.platforms.length < 2) { msg = 'کم از کم ایک پلیٹ فارم ضروری ہے۔'; delId = null; render(); return; }
     var removed = S.platforms.splice(ci, 1)[0];
@@ -708,10 +961,10 @@ function rest() {
 
 function render() {
   var fp = S.entries.filter(function(e) { return e.fu && !e.fdone; }).length;
-  $('#app').innerHTML = { today: vToday, follow: vFollow, report: vReport, set: vSet }[tab]();
+  $('#app').innerHTML = { today: vToday, follow: vFollow, report: vReport, set: vSet, routines: vRoutines }[tab]();
   $('#nav').innerHTML =
     '<div class="nav-brand"><div class="logo-badge">📒</div><div class="nav-brand-text"><b>روزانہ ورک لوڈ ٹریکر</b><span>DAILY DIARY</span></div></div>' +
-    '<div class="nav-links">' + [['today', '<i>📅</i>آج'], ['follow', '<i>🔔</i>فالو اپ' + (fp ? ' (' + fp + ')' : '')], ['report', '<i>📊</i>رپورٹ'], ['set', '<i>⚙️</i>ترتیبات']].map(function(t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" onclick="go(\'' + t[0] + '\')">' + t[1] + '</button>'; }).join('') + '</div>' +
+    '<div class="nav-links">' + [['today', '<i>📅</i>آج'], ['routines', '<i>🔁</i>روٹین'], ['follow', '<i>🔔</i>فالو اپ' + (fp ? ' (' + fp + ')' : '')], ['report', '<i>📊</i>رپورٹ'], ['set', '<i>⚙️</i>ترتیبات']].map(function(t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" onclick="go(\'' + t[0] + '\')">' + t[1] + '</button>'; }).join('') + '</div>' +
     '<div class="nav-actions"><span class="sync-status' + (syncState === 'error' ? ' error' : '') + '" id="sync-status" role="status" title="' + esc(syncDetail || syncLabel()) + '">' + syncLabel() + '</span><button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں" title="لائٹ / ڈارک تھیم">' + (curDark() ? '☀️' : '🌙') + '</button></div>' +
     '<button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں">' + (curDark() ? '☀️' : '🌙') + '</button>';
   if (tab === 'today') filterToday(todaySearch);
@@ -719,7 +972,7 @@ function render() {
 
 function repRows(L) {
   return L.slice().sort(function(a, b) { return a.date < b.date ? -1 : 1; }).map(function(e) {
-    return { 'تاریخ': e.date, 'صوبہ': e.prov || '', 'ڈویژن': e.div || '', 'ٹاسک': catOf(e), 'عنوان': e.heading, 'پلیٹ فارم': e.platform, 'ملازم کوڈ': e.emp, 'تعداد': e.count, 'تفصیل': e.desc, 'حالت': e.done ? 'مکمل' : 'باقی', 'فالو اپ': e.fu ? (e.fdone ? 'مکمل' : 'باقی') : '', 'فالو اپ تاریخ': e.fu ? e.fdate : '', 'فالو اپ نوٹ': e.fnote || '' };
+    return { 'تاریخ': e.date, 'صوبہ': e.prov || '', 'ڈویژن': e.div || '', 'ٹاسک': catOf(e), 'دورانیہ': e.routineFrequency ? routineFrequencyLabel(e.routineFrequency) : '', 'عنوان': e.heading, 'پلیٹ فارم': e.platform, 'ملازم کوڈ': e.emp, 'تعداد': e.count, 'تفصیل': e.desc, 'حالت': e.done ? 'مکمل' : 'باقی', 'فالو اپ': e.fu ? (e.fdone ? 'مکمل' : 'باقی') : '', 'فالو اپ تاریخ': e.fu ? e.fdate : '', 'فالو اپ نوٹ': e.fnote || '' };
   });
 }
 function sumRows(L, fn) { return grp(L, fn).map(function(x) { return { 'نام': x[0], 'کل': x[1].t, 'مکمل': x[1].d, 'حل شدہ مسائل': x[1].c }; }); }
@@ -755,5 +1008,6 @@ function exportXlsx() {
   XLSX.writeFile(wb, name + '.xlsx');
 }
 function alert_(t) { msg = t; render(); }
+if (ensureRoutineEntries(today)) save();
 render();
 initFirebaseSync();

@@ -362,6 +362,14 @@ details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }
 .setting-sort-row { flex-wrap: nowrap; gap: 6px; border-radius: 8px; padding: 5px 4px; }
 .setting-sort-row > span:not(.drag-handle) { flex: 1 1 auto; min-width: 80px; }
 .setting-sort-row > button { flex: 0 0 auto; }
+.routine-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.routine-card > .row { flex: 0 0 auto; }
+.routine-card > .row button { flex: 0 0 auto; }
+.routine-weekdays { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 6px; margin: 6px 0; }
+.routine-day { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--ink); }
+.routine-day input { width: auto; margin: 0; }
+.routine-overdue .row { padding: 5px 0; border-bottom: 1px solid var(--line); }
+.routine-overdue .row:last-child { border-bottom: 0; }
 .drag-handle {
   display: inline-flex;
   flex: 0 0 30px;
