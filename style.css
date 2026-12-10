@@ -246,6 +246,10 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) translate(1px, -
 
 /* ===== Today Table Design (Clean & Professional) ===== */
 .task-table-card { padding: 0; overflow: hidden; }
+.global-search-card { margin-bottom: 16px; }
+.global-search-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.global-search-actions { justify-content: space-between; margin: 10px 0; }
+.global-search-results { padding: 0; }
 .task-table-head {
   display: flex;
   flex-wrap: wrap;
@@ -368,8 +372,6 @@ details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }
 .routine-weekdays { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 6px; margin: 6px 0; }
 .routine-day { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--ink); }
 .routine-day input { width: auto; margin: 0; }
-.routine-overdue .row { padding: 5px 0; border-bottom: 1px solid var(--line); }
-.routine-overdue .row:last-child { border-bottom: 0; }
 .drag-handle {
   display: inline-flex;
   flex: 0 0 30px;

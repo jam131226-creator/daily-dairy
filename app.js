@@ -256,7 +256,6 @@ function initFirebaseSync() {
         migrated = JSON.stringify(S) !== before;
       } else S = normalizeState(remote);
     } else S = local;
-    if (ensureRoutineEntries(today)) save();
     if (migrated && !localChangesPending) save();
     persistLocal();
     firebaseReady = true;
@@ -291,60 +290,6 @@ var pad = function(n) { return String(n).padStart(2, '0'); };
 var iso = function(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
 var parse = function(s) { var a = s.split('-').map(Number); return new Date(a[0], a[1] - 1, a[2]); };
 var addD = function(s, n) { var d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
-function routineDueOn(routine, date) {
-  if (!routine || routine.deleted || date < routine.startDate) return false;
-  var d = parse(date), dayOfMonth, month;
-  if (routine.frequency === 'daily') return true;
-  if (routine.frequency === 'weekly') return routine.weekdays.indexOf(d.getDay()) >= 0;
-  if (routine.frequency === 'monthly') {
-    dayOfMonth = Math.min(Number(routine.dayOfMonth) || 1, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate());
-    return d.getDate() === dayOfMonth;
-  }
-  if (routine.frequency === 'yearly') {
-    month = Number(routine.month) - 1;
-    if (d.getMonth() !== month) return false;
-    dayOfMonth = Math.min(Number(routine.dayOfMonth) || 1, new Date(d.getFullYear(), month + 1, 0).getDate());
-    return d.getDate() === dayOfMonth;
-  }
-  return false;
-}
-function ensureRoutineEntries(until) {
-  var existing = {}, ids = {}, nextId = Date.now(), created = false;
-  S.entries.forEach(function(entry) {
-    if (entry.id != null) ids[String(entry.id)] = true;
-    if (entry.routineId != null) existing[String(entry.routineId) + '|' + entry.date] = true;
-  });
-  S.routines.forEach(function(routine) {
-    if (routine.deleted) return;
-    for (var date = routine.startDate; date <= until; date = addD(date, 1)) {
-      var key = String(routine.id) + '|' + date;
-      if (!routineDueOn(routine, date) || existing[key]) continue;
-      while (ids[String(nextId)]) nextId++;
-      var id = nextId++;
-      ids[String(id)] = true;
-      S.entries.push({
-        id: id,
-        routineId: routine.id,
-        routineFrequency: routine.frequency,
-        date: date,
-        cat: routine.cat,
-        heading: routine.heading,
-        prov: '',
-        div: '',
-        emp: '',
-        desc: '',
-        count: 1,
-        fu: false,
-        fdone: false,
-        fnote: '',
-        done: false
-      });
-      existing[key] = true;
-      created = true;
-    }
-  });
-  return created;
-}
 function routineFrequencyLabel(frequency) {
   var item = ROUTINE_FREQUENCIES.find(function(x) { return x.id === frequency; });
   return item ? item.label : 'روٹین';
@@ -392,6 +337,32 @@ function filterToday(value) {
   if (count) count.textContent = '📋 آج کے کاموں کی فہرست (' + matches + (query ? ' / ' + document.querySelectorAll('#taskTable tr[data-search]').length : '') + ')';
   var empty = $('#taskSearchEmpty');
   if (empty) empty.hidden = !(query && matches === 0);
+}
+
+function filterAllSearch() {
+  var employee = $('#allSearchEmployee'), nature = $('#allSearchNature');
+  if (!employee || !nature) return;
+  var employeeQuery = employee.value.trim().toLowerCase();
+  var natureQuery = nature.value.trim().toLowerCase();
+  var active = !!(employeeQuery || natureQuery), matches = 0;
+  document.querySelectorAll('#allSearchTable tr[data-emp]').forEach(function(row) {
+    var match = active &&
+      (!employeeQuery || row.getAttribute('data-emp').indexOf(employeeQuery) >= 0) &&
+      (!natureQuery || row.getAttribute('data-issue').indexOf(natureQuery) >= 0);
+    row.hidden = !match;
+    if (match) matches++;
+  });
+  var count = $('#allSearchCount');
+  if (count) count.textContent = active ? 'ملنے والے ریکارڈ: ' + matches : 'کل ریکارڈ: ' + S.entries.length;
+  var hint = $('#allSearchHint'), empty = $('#allSearchEmpty');
+  if (hint) hint.hidden = active;
+  if (empty) empty.hidden = !active || matches > 0;
+}
+
+function clearAllSearch() {
+  $('#allSearchEmployee').value = '';
+  $('#allSearchNature').value = '';
+  filterAllSearch();
 }
 
 function locLabel(e) {
@@ -455,20 +426,13 @@ function addE() {
 }
 
 function vToday() {
-  var L = S.entries.filter(function(e) { return e.date === day; }), D = L.filter(function(e) { return e.done; });
-  var overdueRoutines = S.entries.filter(function(e) { return e.routineId != null && e.date < day && !e.done; });
+  var L = S.entries.filter(function(e) { return e.date === day && e.routineId == null; }), D = L.filter(function(e) { return e.done; });
   var solved = D.reduce(function(a, e) { return a + e.count; }, 0);
   var e = S.entries.find(function(x) { return x.id === editId; }) || {};
   var ec = e.heading ? catOf(e) : (lastCat || S.cats[0].name);
   var ep = editId ? (e.prov || '') : (lastProv || '');
   var ediv = editId ? (e.div || '') : (lastDiv || '');
   var pct = L.length ? Math.round(D.length / L.length * 100) : 0;
-  var overdueHtml = overdueRoutines.length
-    ? '<div class="card routine-overdue"><h2>پچھلے باقی روٹین ٹاسک (' + overdueRoutines.length + ')</h2>' + overdueRoutines.map(function(task) {
-      return '<div class="row"><label class="chk"><input type="checkbox" onchange="tog(' + task.id + ')"> ' + esc(task.heading) + '</label><span class="mut">مقررہ تاریخ: ' + esc(task.date) + '</span><button class="s" onclick="edit(' + task.id + ')">تفصیل</button></div>';
-    }).join('') + '</div>'
-    : '';
-
   var tableRows = '', nextPendingNumber = 0;
   [{ done: false, label: 'باقی ٹاسک' }, { done: true, label: 'مکمل ٹاسک' }].forEach(function(status) {
     var tasks = L.filter(function(task) { return !!task.done === status.done; });
@@ -510,7 +474,6 @@ function vToday() {
     '<div><b>' + solved + '</b>حل شدہ مسائل</div></div>' +
     '<div class="progress"><div class="bar big"><i style="width:' + pct + '%"></i></div><div class="mut">' + pct + '٪ مکمل</div></div></div></div>' +
 
-    overdueHtml +
     '<div class="card noprint entry-form"><h2>' + (editId ? '✏️ اندراج میں ترمیم' : '➕ نیا اندراج شامل کریں') + '</h2>' +
     '<div class="form-box"><div class="form-box-head">1️⃣ کام کی نوعیت</div>' +
     '<label>ٹاسک (زمرہ)</label><select id="fcat" onchange="setCat(this.value)">' + S.cats.map(function(c) { return '<option value="' + esc(c.name) + '"' + (c.name === ec ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + (ec && !S.cats.some(function(c) { return c.name === ec; }) ? '<option selected>' + esc(ec) + '</option>' : '') + '</select>' +
@@ -547,6 +510,25 @@ function vFollow() {
   return '<div class="follow-layout"><h1>فالو اپ ریکارڈ</h1><section class="follow-column"><h2>زیر التوا (' + P.length + ')</h2>' + (P.length ? P.map(f).join('') : '<div class="card empty">کوئی فالو اپ باقی نہیں۔</div>') + '</section><section class="follow-column"><h2>مکمل (' + C.length + ')</h2>' + (C.length ? C.map(f).join('') : '<div class="card empty">ابھی کوئی نہیں۔</div>') + '</section></div>';
 }
 
+function vSearch() {
+  var entries = S.entries.slice().sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
+  var rows = entries.map(function(entry) {
+    var issue = [catOf(entry), entry.heading, entry.desc].filter(Boolean).join(' ').toLowerCase();
+    return '<tr hidden data-emp="' + esc(String(entry.emp || '').toLowerCase()) + '" data-issue="' + esc(issue) + '">' +
+      '<td>' + esc(entry.date || '—') + '</td><td>' + esc(catOf(entry)) + '</td>' +
+      '<td><b>' + esc(entry.heading || '—') + '</b>' + (entry.desc ? '<div class="mut">' + esc(entry.desc) + '</div>' : '') + '</td>' +
+      '<td>' + esc(entry.emp || '—') + '</td><td>' + (entry.done ? 'مکمل' : 'باقی') + '</td></tr>';
+  }).join('');
+  return '<div class="search-layout"><h1>تلاش</h1>' +
+    '<div class="card global-search-card"><div class="global-search-fields">' +
+    '<div><label for="allSearchEmployee">ملازم کوڈ</label><input id="allSearchEmployee" type="search" placeholder="ملازم کوڈ لکھیں" oninput="filterAllSearch()"></div>' +
+    '<div><label for="allSearchNature">مسئلہ / کام کی نوعیت</label><input id="allSearchNature" type="search" placeholder="عنوان، تفصیل یا زمرہ لکھیں" oninput="filterAllSearch()"></div>' +
+    '</div><div class="row global-search-actions"><span id="allSearchCount" class="mut">کل ریکارڈ: ' + S.entries.length + '</span><button onclick="clearAllSearch()">صاف کریں</button></div>' +
+    '<div id="allSearchHint" class="mut">تمام تاریخوں اور ٹاسکس میں تلاش کے لیے ملازم کوڈ یا مسئلہ کی نوعیت درج کریں۔</div></div>' +
+    '<div class="card task-table-card global-search-results"><div class="scroll"><table id="allSearchTable" class="task-table"><thead><tr><th>تاریخ</th><th>ٹاسک</th><th>مسئلہ / تفصیل</th><th>ملازم کوڈ</th><th>حالت</th></tr></thead>' +
+    '<tbody>' + rows + '<tr id="allSearchEmpty" hidden><td colspan="5" class="empty">تلاش کے مطابق کوئی ریکارڈ نہیں ملا۔</td></tr></tbody></table></div></div></div>';
+}
+
 function routineScheduleFields(frequency, routine) {
   routine = routine || {};
   if (frequency === 'weekly') {
@@ -562,7 +544,7 @@ function routineScheduleFields(frequency, routine) {
       return '<option value="' + (index + 1) + '"' + (Number(routine.month || 1) === index + 1 ? ' selected' : '') + '>' + name + '</option>';
     }).join('') + '</select></div><div><label>تاریخ</label><input id="routineDayOfMonth" type="number" min="1" max="31" value="' + (routine.dayOfMonth || 1) + '"></div></div><div class="mut">اگر منتخب مہینے میں یہ تاریخ نہ ہو تو آخری دن کام آئے گا۔</div>';
   }
-  return '<div class="mut">یہ ٹاسک ہر روز مقررہ فہرست میں شامل ہوگا۔</div>';
+  return '<div class="mut">یہ روٹین روزانہ کی بنیاد پر منظم ہوگا، روزانہ ٹاسک خودکار طور پر نہیں بنیں گے۔</div>';
 }
 function setRoutineHeadings(category) {
   $('#routineHeading').innerHTML = opts(itemsOf(category), '');
@@ -615,7 +597,6 @@ function saveRoutine() {
     if (!existing) { routineMsg = 'یہ روٹین ٹاسک دستیاب نہیں۔'; routineEditId = null; render(); return; }
     Object.assign(existing, routine);
   }
-  ensureRoutineEntries(today);
   routineEditId = null;
   routineMsg = '';
   routineDeleteId = null;
@@ -644,18 +625,17 @@ function vRoutines() {
   var routineRows = ROUTINE_FREQUENCIES.map(function(item) {
     var routines = S.routines.filter(function(routine) { return !routine.deleted && routine.frequency === item.id; });
     return '<section><h2>' + item.label + ' (' + routines.length + ')</h2>' + (routines.length ? routines.map(function(routine) {
-      var pending = S.entries.filter(function(entry) { return entry.routineId === routine.id && !entry.done; }).length;
-      return '<div class="card routine-card"><div><b>' + esc(routine.heading) + '</b> <span class="chip">' + esc(routine.cat) + '</span><div class="mut">' + esc(routineScheduleLabel(routine)) + ' · آغاز: ' + esc(routine.startDate) + ' · باقی وقوعات: ' + pending + '</div></div><div class="row"><button class="s" onclick="startRoutineEdit(' + routine.id + ')">ترمیم</button><button class="s d" onclick="deleteRoutine(' + routine.id + ')">' + (routineDeleteId === routine.id ? 'پکا حذف؟' : 'حذف') + '</button></div></div>';
+      return '<div class="card routine-card"><div><b>' + esc(routine.heading) + '</b> <span class="chip">' + esc(routine.cat) + '</span><div class="mut">' + esc(routineScheduleLabel(routine)) + ' · آغاز: ' + esc(routine.startDate) + '</div></div><div class="row"><button class="s" onclick="startRoutineEdit(' + routine.id + ')">ترمیم</button><button class="s d" onclick="deleteRoutine(' + routine.id + ')">' + (routineDeleteId === routine.id ? 'پکا حذف؟' : 'حذف') + '</button></div></div>';
     }).join('') : '<div class="card empty">اس دورانیے کا کوئی ٹاسک نہیں۔</div>') + '</section>';
   }).join('');
-  return '<div class="routine-layout"><h1>دورانیہ وار ٹاسک</h1><div class="mut">یہاں بنائے گئے ٹاسک مقررہ تاریخ پر آج کی فہرست میں خود شامل ہوں گے۔ مکمل یا باقی رہ جانے والے ہر دن کے کام کا الگ ریکارڈ ہوگا۔ حذف کرنے سے آئندہ اندراج رکیں گے؛ پرانے ریکارڈ محفوظ رہیں گے۔</div>' +
+  return '<div class="routine-layout"><h1>دورانیہ وار ٹاسک</h1><div class="mut">اپنے کام یہاں دورانیے اور زمرے کے مطابق منظم کریں۔ روٹین میں شامل کام روزانہ ٹاسک میں خودکار طور پر شامل نہیں ہوں گے۔</div>' +
     '<div class="card"><h2>' + (editing ? 'روٹین ٹاسک میں ترمیم' : 'نیا روٹین ٹاسک') + '</h2><div class="row"><div><label>ٹاسک (زمرہ)</label><select id="routineCategory" onchange="setRoutineHeadings(this.value)">' + S.cats.map(function(item) {
       return '<option value="' + esc(item.name) + '"' + (item.name === category ? ' selected' : '') + '>' + esc(item.name) + '</option>';
     }).join('') + '</select></div><div><label>عنوان</label><select id="routineHeading">' + opts(itemsOf(category), editing ? editing.heading : '') + '</select></div></div>' +
     '<div class="row" style="margin-top:8px"><div><label>دورانیہ</label><select id="routineFrequency" onchange="updateRoutineSchedule()">' + ROUTINE_FREQUENCIES.map(function(item) {
       return '<option value="' + item.id + '"' + (frequency === item.id ? ' selected' : '') + '>' + item.label + '</option>';
     }).join('') + '</select></div><div><label>شروع ہونے کی تاریخ</label><input id="routineStartDate" type="date" value="' + (editing ? editing.startDate : today) + '"></div></div>' +
-    '<div id="routineSchedule" style="margin-top:8px">' + routineScheduleFields(frequency, editing) + '</div><div class="mut" style="margin-top:8px">شروع ہونے کی تاریخ سے آج تک کے مقررہ دن بھی باقی اندراجات میں شامل ہوں گے۔</div><div id="msg">' + esc(routineMsg) + '</div>' +
+    '<div id="routineSchedule" style="margin-top:8px">' + routineScheduleFields(frequency, editing) + '</div><div class="mut" style="margin-top:8px">آغاز کی تاریخ روٹین میں محفوظ ہوگی؛ اس سے روزانہ ٹاسک خودکار طور پر نہیں بنیں گے۔</div><div id="msg">' + esc(routineMsg) + '</div>' +
     '<div class="row"><button class="p" onclick="saveRoutine()">' + (editing ? 'تبدیلی محفوظ کریں' : 'روٹین شامل کریں') + '</button>' + (editing ? '<button onclick="cancelRoutineEdit()">منسوخ</button>' : '') + '</div></div>' +
     '<div class="routine-groups">' + routineRows + '</div></div>';
 }
@@ -961,13 +941,14 @@ function rest() {
 
 function render() {
   var fp = S.entries.filter(function(e) { return e.fu && !e.fdone; }).length;
-  $('#app').innerHTML = { today: vToday, follow: vFollow, report: vReport, set: vSet, routines: vRoutines }[tab]();
+  $('#app').innerHTML = { today: vToday, search: vSearch, follow: vFollow, report: vReport, set: vSet, routines: vRoutines }[tab]();
   $('#nav').innerHTML =
     '<div class="nav-brand"><div class="logo-badge">📒</div><div class="nav-brand-text"><b>روزانہ ورک لوڈ ٹریکر</b><span>DAILY DIARY</span></div></div>' +
-    '<div class="nav-links">' + [['today', '<i>📅</i>آج'], ['routines', '<i>🔁</i>روٹین'], ['follow', '<i>🔔</i>فالو اپ' + (fp ? ' (' + fp + ')' : '')], ['report', '<i>📊</i>رپورٹ'], ['set', '<i>⚙️</i>ترتیبات']].map(function(t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" onclick="go(\'' + t[0] + '\')">' + t[1] + '</button>'; }).join('') + '</div>' +
+    '<div class="nav-links">' + [['today', '<i>📅</i>آج'], ['search', '<i>🔍</i>تلاش'], ['routines', '<i>🔁</i>روٹین'], ['follow', '<i>🔔</i>فالو اپ' + (fp ? ' (' + fp + ')' : '')], ['report', '<i>📊</i>رپورٹ'], ['set', '<i>⚙️</i>ترتیبات']].map(function(t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" onclick="go(\'' + t[0] + '\')">' + t[1] + '</button>'; }).join('') + '</div>' +
     '<div class="nav-actions"><span class="sync-status' + (syncState === 'error' ? ' error' : '') + '" id="sync-status" role="status" title="' + esc(syncDetail || syncLabel()) + '">' + syncLabel() + '</span><button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں" title="لائٹ / ڈارک تھیم">' + (curDark() ? '☀️' : '🌙') + '</button></div>' +
     '<button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں">' + (curDark() ? '☀️' : '🌙') + '</button>';
   if (tab === 'today') filterToday(todaySearch);
+  if (tab === 'search') filterAllSearch();
 }
 
 function repRows(L) {
@@ -1008,6 +989,5 @@ function exportXlsx() {
   XLSX.writeFile(wb, name + '.xlsx');
 }
 function alert_(t) { msg = t; render(); }
-if (ensureRoutineEntries(today)) save();
 render();
 initFirebaseSync();
