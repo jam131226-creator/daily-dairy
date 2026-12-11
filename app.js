@@ -54,6 +54,13 @@ var WORK_CATEGORY_LABELS = {
   admin: 'انتظامی کام',
   'non-value': 'غیر ضروری / دوبارہ کام'
 };
+var WORK_CATEGORY_DESCRIPTIONS = {
+  core: 'اصل ذمہ داری، براہِ راست نتیجہ یا خدمت پیدا کرنے والا کام۔',
+  support: 'بنیادی کام کو ممکن بنانے کے لیے معاونتی مدد، سہولت یا تعاون۔',
+  coordination: 'افراد، شعبوں یا اداروں کے درمیان رابطہ، ترتیب اور ہم آہنگی۔',
+  admin: 'ریکارڈ، دستاویز، ڈیٹا اندراج، رپورٹنگ اور انتظامی جانچ۔',
+  'non-value': 'انتظار، نقل، دوبارہ کام یا غیر ضروری مراحل جو وقت بڑھاتے ہیں۔'
+};
 var FREQUENCY_PERIODS = [
   { id: 'daily', label: 'روزانہ' },
   { id: 'weekly', label: 'ہفتہ وار' },
@@ -1161,6 +1168,10 @@ function vWorkload() {
     return '<tr><td>' + esc(WORK_CATEGORY_LABELS[row[0]]) + '</td><td class="n">' + row[1].tasks + '</td>' +
       '<td class="n">' + formatMinutes(row[1].observed) + '</td><td class="n">' + formatMinutes(row[1].projected) + '</td></tr>';
   }).join('');
+  var categoryDescriptions = WORK_CATEGORIES.map(function(category) {
+    return '<div class="workload-category-description"><b>' + esc(WORK_CATEGORY_LABELS[category]) + '</b>' +
+      '<span>' + esc(WORK_CATEGORY_DESCRIPTIONS[category]) + '</span></div>';
+  }).join('');
   var metricRows = metrics.map(function(metric, index) {
     var variance = workloadVariance(metric);
     return '<tr><td><b>' + esc(metric.heading) + '</b><div class="mut">' + esc(metric.cat) + '</div></td>' +
@@ -1221,7 +1232,8 @@ function vWorkload() {
     '<table><thead><tr><th>ترجیح</th><th>کارروائی / ثبوت</th><th>حالت</th><th>عمل</th></tr></thead><tbody>' +
     (savedActionRows || '<tr><td colspan="4" class="empty">ابھی کوئی کارروائی محفوظ نہیں۔</td></tr>') + '</tbody></table></div>' +
     '<div class="card scroll"><h2>کام کی نوعیت کے مطابق بوجھ</h2><table><thead><tr><th>نوعیت</th><th class="n">کام</th><th class="n">مشاہدہ شدہ</th><th class="n">متوقع</th></tr></thead><tbody>' +
-    categoryRows + '</tbody></table></div>' +
+    categoryRows + '</tbody></table><div class="workload-category-descriptions"><h3>نوعیتوں کا مختصر مطلب</h3>' +
+    categoryDescriptions + '</div></div>' +
     '<div class="card workload-metrics scroll"><h2>تمام کاموں کی پیمائش</h2><div class="mut">ہر کام کے لیے معیارِ وقت (منٹ)، تکرار اور مدت درج کریں۔</div>' +
     '<table><thead><tr><th>کام / عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار</th><th>مدت</th><th>مشاہدہ شدہ</th><th>فرق</th><th>ثبوت / نوٹ</th><th>وقت کی پیمائش</th><th>عمل</th></tr></thead><tbody>' +
     (metricRows || '<tr><td colspan="10" class="empty">کوئی ٹاسک دستیاب نہیں۔</td></tr>') + '</tbody></table></div>' +
