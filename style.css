@@ -427,6 +427,11 @@ td.n, th.n { width: 72px; text-align: center; font-variant-numeric: tabular-nums
 .workload-category-description:last-child { border-bottom: 0; }
 .workload-category-description span { color: var(--mut); }
 .workload-export { margin-top: 12px; }
+.task-classification-list { max-height: 480px; overflow-y: auto; margin-top: 10px; }
+.task-classification-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(150px, .55fr) auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.task-classification-row:last-child { border-bottom: 0; }
+.task-classification-row > div { min-width: 0; }
+.task-classification-row > button { white-space: nowrap; }
 
 /* ===== Settings ===== */
 details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }

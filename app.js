@@ -44,7 +44,7 @@ var DEF = {
   platforms: ['واٹس ایپ', 'جی میل', 'فون کال', 'دیگر'],
   entries: [],
   routines: [],
-  workload: { capacityMinutes: 9600, metrics: [], actions: [], categoryLabels: {}, categoryDescriptions: {} }
+  workload: { capacityMinutes: 9600, metrics: [], actions: [], categoryLabels: {}, categoryDescriptions: {}, taskCategories: {} }
 };
 var WORK_CATEGORIES = ['core', 'support', 'coordination', 'admin', 'non-value'];
 var WORK_CATEGORY_LABELS = {
@@ -140,7 +140,28 @@ function normalizeState(state) {
       })
       : [],
     categoryLabels: Object.assign({}, WORK_CATEGORY_LABELS, workload.categoryLabels && typeof workload.categoryLabels === 'object' ? workload.categoryLabels : {}),
-    categoryDescriptions: Object.assign({}, WORK_CATEGORY_DESCRIPTIONS, workload.categoryDescriptions && typeof workload.categoryDescriptions === 'object' ? workload.categoryDescriptions : {})
+    categoryDescriptions: Object.assign({}, WORK_CATEGORY_DESCRIPTIONS, workload.categoryDescriptions && typeof workload.categoryDescriptions === 'object' ? workload.categoryDescriptions : {}),
+    taskCategories: (function() {
+      var categories = {};
+      if (workload.taskCategories && typeof workload.taskCategories === 'object') {
+        Object.keys(workload.taskCategories).forEach(function(key) {
+          if (key.indexOf('tc-') === 0) {
+            categories[key] = workload.taskCategories[key];
+            return;
+          }
+          var parts = key.split('\u001f');
+          if (parts.length === 2) categories[taskCategoryStorageKey(parts[0], parts[1])] = workload.taskCategories[key];
+          else {
+            var encodedParts = key.split('|');
+            if (encodedParts.length === 2) {
+              try { categories[taskCategoryStorageKey(decodeURIComponent(encodedParts[0]), decodeURIComponent(encodedParts[1]))] = workload.taskCategories[key]; }
+              catch (error) {}
+            }
+          }
+        });
+      }
+      return categories;
+    })()
   };
   if (result.headings) {
     if (result.headings.length) result.cats.push({ name: 'دیگر', items: result.headings });
@@ -173,11 +194,35 @@ function categoryDescription(category) {
   return S.workload.categoryDescriptions[category] || WORK_CATEGORY_DESCRIPTIONS[category] || '';
 }
 function workloadMetricKey(cat, heading) { return String(cat || '') + '\u001f' + String(heading || ''); }
+function taskCategoryStorageKey(cat, heading) {
+  var text = String(cat || '') + '\u001f' + String(heading || '');
+  var hash1 = 2166136261, hash2 = 5381;
+  for (var i = 0; i < text.length; i++) {
+    var code = text.charCodeAt(i);
+    hash1 = Math.imul(hash1 ^ code, 16777619);
+    hash2 = ((hash2 << 5) - hash2) + code;
+    hash2 |= 0;
+  }
+  return 'tc-' + (hash1 >>> 0).toString(36) + '-' + (hash2 >>> 0).toString(36);
+}
+function taskWorkCategory(cat, heading) {
+  var key = taskCategoryStorageKey(cat, heading), saved = S.workload.taskCategories[key];
+  if (WORK_CATEGORIES.indexOf(saved) >= 0) return saved;
+  var text = String(cat || '') + ' ' + String(heading || '');
+  if (/رپوٹنگ|حاضری|تصدیقات|ریکارڈ|دستاویز|ڈیٹا/.test(text)) return 'admin';
+  if (/فالواپ|فالو اپ|یادھانی|یاد دہانی|واٹسپ|واٹس ایپ|کال|میلز/.test(text)) return 'support';
+  if (/ہیڈ افس|نگران|شعبہ|کوآرڈینیشن|ملاقات|مشورہ/.test(text)) return 'coordination';
+  if (/ڈبلنگ|دوبارہ|غیر ضروری|انتظار/.test(text)) return 'non-value';
+  return 'core';
+}
+function taskCategoryLabel(cat, heading) {
+  return categoryLabel(taskWorkCategory(cat, heading));
+}
 function workloadMetricFor(cat, heading) {
   var key = workloadMetricKey(cat, heading);
   return S.workload.metrics.find(function(metric) {
     return workloadMetricKey(metric.cat, metric.heading) === key;
-  }) || { cat: cat, heading: heading, workCategory: 'core', standardMinutes: 0, frequency: 0, frequencyPeriod: 'monthly' };
+  }) || { cat: cat, heading: heading, workCategory: taskWorkCategory(cat, heading), standardMinutes: 0, frequency: 0, frequencyPeriod: 'monthly' };
 }
 function workloadMinutesForEntry(entry) {
   var metric = workloadMetricFor(catOf(entry), entry.heading);
@@ -207,7 +252,7 @@ function workloadTaskMetrics() {
     if (!keys[key]) { keys[key] = true; metrics.push(workloadMetricFor(catOf(entry), entry.heading)); }
   });
   S.workload.metrics.forEach(function(metric) {
-    var key = workloadMetricKey(metric.cat, metric.heading);
+    var key = taskCategoryStorageKey(metric.cat, metric.heading);
     if (!keys[key]) { keys[key] = true; metrics.push(metric); }
   });
   return metrics.sort(function(a, b) {
@@ -220,12 +265,35 @@ function saveWorkloadMetric(metric, persist) {
   });
   metric.standardMinutes = Math.max(0, Number(metric.standardMinutes) || 0);
   metric.frequency = Math.max(0, Number(metric.frequency) || 0);
+  S.workload.taskCategories[key] = metric.workCategory || taskWorkCategory(metric.cat, metric.heading);
   if (index < 0) S.workload.metrics.push(metric);
   else S.workload.metrics[index] = metric;
   S.entries.forEach(function(entry) {
     if (workloadMetricKey(catOf(entry), entry.heading) === key) syncEntryWorkloadFields(entry, metric);
   });
   if (persist !== false) save();
+}
+function saveTaskWorkCategory(cat, heading, workCategory) {
+  if (WORK_CATEGORIES.indexOf(workCategory) < 0) return;
+  var key = taskCategoryStorageKey(cat, heading);
+  S.workload.taskCategories[key] = workCategory;
+  S.entries.forEach(function(entry) {
+    if (catOf(entry) === cat && entry.heading === heading) {
+      entry.workCategory = workCategory;
+      syncEntryWorkloadFields(entry, workloadMetricFor(cat, heading));
+    }
+  });
+  S.workload.metrics.forEach(function(metric) {
+    if (metric.cat === cat && metric.heading === heading) metric.workCategory = workCategory;
+  });
+  save();
+  render();
+  toast('کام کی نوعیت محفوظ ہو گئی');
+}
+function saveTaskWorkCategoryAt(ci, ii) {
+  var cat = S.cats[ci], heading = cat && cat.items[ii];
+  if (!cat || heading == null) return;
+  saveTaskWorkCategory(cat.name, heading, $('#taskCategory-' + ci + '-' + ii).value);
 }
 function workloadVariance(metric) {
   var observed = Number(metric.observedMinutes) || 0, standard = Number(metric.standardMinutes) || 0;
@@ -474,6 +542,9 @@ function mergeLocalEntries(remote, local, preserveSettings) {
     });
     Object.keys(local.workload.categoryDescriptions).forEach(function(category) {
       merged.workload.categoryDescriptions[category] = local.workload.categoryDescriptions[category];
+    });
+    Object.keys(local.workload.taskCategories).forEach(function(key) {
+      merged.workload.taskCategories[key] = local.workload.taskCategories[key];
     });
     local.routines.forEach(function(routine) {
       var index = merged.routines.findIndex(function(item) { return item.id === routine.id; });
@@ -1522,12 +1593,26 @@ function saveSetting(type, ci, ii) {
     if (rp.cat === old) rp.cat = value;
     S.entries.forEach(function(e) { if (e.cat === old || (!e.cat && catOf(e) === old)) e.cat = value; });
     S.routines.forEach(function(routine) { if (routine.cat === old) routine.cat = value; });
+    S.workload.metrics.forEach(function(metric) { if (metric.cat === old) metric.cat = value; });
+    c.items.forEach(function(heading) {
+      var oldKey = taskCategoryStorageKey(old, heading), classification = S.workload.taskCategories[oldKey];
+      if (classification) {
+        delete S.workload.taskCategories[oldKey];
+        S.workload.taskCategories[taskCategoryStorageKey(value, heading)] = classification;
+      }
+    });
     c.name = value;
   } else if (type === 'item') {
     var cat = S.cats[ci], oldHeading = cat.items[ii], oldCat = cat.name;
     if (cat.items.some(function(x, i) { return i !== ii && x === value; })) { msg = 'یہ عنوان اس ٹاسک میں پہلے سے موجود ہے۔'; render(); return; }
     S.entries.forEach(function(e) { if (e.heading === oldHeading && (e.cat === oldCat || (!e.cat && catOf(e) === oldCat))) e.heading = value; });
     S.routines.forEach(function(routine) { if (routine.heading === oldHeading && routine.cat === oldCat) routine.heading = value; });
+    S.workload.metrics.forEach(function(metric) { if (metric.cat === oldCat && metric.heading === oldHeading) metric.heading = value; });
+    var taskKey = taskCategoryStorageKey(oldCat, oldHeading), taskClassification = S.workload.taskCategories[taskKey];
+    if (taskClassification) {
+      delete S.workload.taskCategories[taskKey];
+      S.workload.taskCategories[taskCategoryStorageKey(oldCat, value)] = taskClassification;
+    }
     cat.items[ii] = value;
   } else {
     var oldPlatform = S.platforms[ci];
@@ -1551,6 +1636,10 @@ function deleteSetting(type, ci, ii) {
       msg = 'اس ٹاسک کے روٹین پہلے منتقل یا حذف کریں۔'; delId = null; render(); return;
     }
     var removedCat = S.cats.splice(ci, 1)[0];
+    S.workload.metrics = S.workload.metrics.filter(function(metric) { return metric.cat !== removedCat.name; });
+    removedCat.items.forEach(function(heading) {
+      delete S.workload.taskCategories[taskCategoryStorageKey(removedCat.name, heading)];
+    });
     if (rp.cat === removedCat.name) rp.cat = '';
     if (lastCat === removedCat.name) lastCat = S.cats[0].name;
     openCat = null;
@@ -1558,7 +1647,12 @@ function deleteSetting(type, ci, ii) {
     if (S.routines.some(function(routine) { return !routine.deleted && routine.cat === S.cats[ci].name && routine.heading === S.cats[ci].items[ii]; })) {
       msg = 'اس عنوان کا روٹین پہلے حذف کریں یا دوسرا عنوان منتخب کریں۔'; delId = null; render(); return;
     }
+    var removedHeading = S.cats[ci].items[ii];
     S.cats[ci].items.splice(ii, 1);
+    S.workload.metrics = S.workload.metrics.filter(function(metric) {
+      return !(metric.cat === S.cats[ci].name && metric.heading === removedHeading);
+    });
+    delete S.workload.taskCategories[taskCategoryStorageKey(S.cats[ci].name, removedHeading)];
     openCat = ci;
   }
   else {
@@ -1621,10 +1715,22 @@ function restoreD() {
 
 function vSet() {
   var lastGood = lastGoodBackupInfo();
+  var taskClassificationRows = S.cats.map(function(cat, ci) {
+    return cat.items.map(function(heading, ii) {
+      var selected = taskWorkCategory(cat.name, heading);
+      return '<div class="task-classification-row"><div><b>' + esc(heading) + '</b><div class="mut">' + esc(cat.name) + '</div></div>' +
+        '<select id="taskCategory-' + ci + '-' + ii + '">' + WORK_CATEGORIES.map(function(category) {
+          return '<option value="' + category + '"' + (category === selected ? ' selected' : '') + '>' + categoryLabel(category) + '</option>';
+        }).join('') + '</select>' +
+        '<button class="s p" onclick="saveTaskWorkCategoryAt(' + ci + ',' + ii + ')">محفوظ</button></div>';
+    }).join('');
+  }).join('');
   return '<div class="settings-layout"><h1>ترتیبات</h1><div class="card settings-actions"><h2>ٹاسک اور عنوانات</h2><div class="mut">⠿ کو پکڑ کر ترتیب بدلیں، یا الف ب کا بٹن دبائیں۔</div><div class="row" style="margin:6px 0"><input id="ncat" placeholder="نیا ٹاسک / زمرہ"><button class="p" style="flex:none" onclick="addC()">شامل کریں</button><button class="s" onclick="sortSettings(\'category\',0)">ٹاسک الف ب ترتیب</button></div><button class="s" onclick="restoreD()">ڈیفالٹ ٹاسک و صوبے بحال کریں</button><div>' + esc(msg) + '</div></div>' +
     '<div class="settings-categories">' + S.cats.map(function(c, ci) { return '<details class="card setting-category" ondragover="event.preventDefault()" ondrop="dropSetting(event,\'category\',' + ci + ',0)" ' + (openCat === ci ? 'open' : '') + '><summary><span class="drag-handle" draggable="true" ondragstart="dragSetting(event,\'category\',' + ci + ',0)" title="کھینچ کر ترتیب بدلیں" aria-label="کھینچ کر ترتیب بدلیں">⠿</span><b>' + esc(c.name) + '</b> <span class="mut">(' + c.items.length + ')</span></summary>' + settingControl('category', ci, 0, c.name) + c.items.map(function(x, ii) { return settingControl('item', ci, ii, x); }).join('') + '<div class="row settings-add-item" style="margin-top:6px"><input id="ni' + ci + '" placeholder="نیا عنوان" onkeydown="if(event.key===\'Enter\')addI(' + ci + ')"><button class="p s" onclick="addI(' + ci + ')">شامل</button><button class="s" onclick="sortSettings(\'item\',' + ci + ')">عنوانات الف ب ترتیب</button></div></details>'; }).join('') + '</div>' +
 
     '<div class="settings-tools">' +
+    '<div class="card workload-settings"><h2>کام کی قسم کے مطابق ٹاسک</h2><div class="mut">ہر task کو بنیادی، سپورٹ، کوآرڈینیشن، انتظامی یا غیر ضروری/دوبارہ کام میں assign کریں۔</div>' +
+    '<div class="task-classification-list">' + (taskClassificationRows || '<div class="empty">کوئی task دستیاب نہیں۔</div>') + '</div></div>' +
     '<div class="card"><h2>📍 صوبے اور ڈویژنز</h2><div class="mut">رپورٹنگ کے لیے صوبے اور ان کے ماتحت ڈویژنز یہاں سے منظم کریں۔</div><div class="row" style="margin:8px 0"><input id="nprov" placeholder="نیا صوبہ (مثلاً پنجاب)"><button class="p s" onclick="addProv()">شامل کریں</button></div>' +
     S.provs.map(function(p, pi) { return '<details class="setting-category" style="border-bottom:1px solid var(--line);padding:6px 0" ' + (openProv === pi ? 'open' : '') + '><summary><b>' + esc(p.name) + '</b> <span class="mut">(' + p.divs.length + ' ڈویژن)</span></summary><div class="row it"><span><b>' + esc(p.name) + '</b></span><button class="s d" onclick="delProv(' + pi + ')">' + (delId === 'del-prov-' + pi ? 'پکا حذف؟' : 'صوبہ حذف') + '</button></div>' + p.divs.map(function(d, di) { return '<div class="row it"><span>' + esc(d) + '</span><button class="s d" onclick="delDiv(' + pi + ',' + di + ')">' + (delId === 'del-div-' + pi + '-' + di ? 'پکا حذف؟' : 'حذف') + '</button></div>'; }).join('') + '<div class="row" style="margin-top:6px"><input id="ndiv' + pi + '" placeholder="نیا ڈویژن (مثلاً ملتان)" onkeydown="if(event.key===\'Enter\')addDiv(' + pi + ')"><button class="p s" onclick="addDiv(' + pi + ')">ڈویژن شامل</button></div></details>'; }).join('') + '</div>' +
 
