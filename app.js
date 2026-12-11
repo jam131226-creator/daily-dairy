@@ -1358,10 +1358,19 @@ function compareReport(L, prev, label) {
 }
 function reportDetails(L) {
   if (!L.length) return '';
-  return '<div class="card scroll report-details"><h2>تفصیلی اندراجات (' + L.length + ')</h2><table><thead><tr><th>تاریخ</th><th>صوبہ / ڈویژن</th><th>ٹاسک و عنوان</th><th>پلیٹ فارم</th><th>کوڈ</th><th class="n">تعداد</th><th>حالت</th><th>فالو اپ</th></tr></thead><tbody>' +
+  return '<div class="card scroll report-details"><h2>تفصیلی اندراجات (' + L.length + ')</h2><table><thead><tr><th>تاریخ</th><th>صوبہ / ڈویژن</th><th>ٹاسک و عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار / مدت</th><th>کام کا بوجھ</th><th>پلیٹ فارم</th><th>کوڈ</th><th class="n">تعداد</th><th>حالت</th><th>فالو اپ</th></tr></thead><tbody>' +
     L.slice().sort(function(a, b) { return a.date === b.date ? (a.id || 0) - (b.id || 0) : a.date < b.date ? 1 : -1; }).map(function(e) {
-      var loc = locLabel(e);
-      return '<tr><td>' + esc(e.date) + '</td><td>' + esc(loc || '—') + '</td><td><div class="mut" style="font-size:.78rem">' + esc(catOf(e)) + (e.routineFrequency ? ' · ' + routineFrequencyLabel(e.routineFrequency) : '') + '</div><b>' + esc(e.heading) + '</b>' + (e.desc ? '<div class="mut">' + esc(e.desc) + '</div>' : '') + (e.fnote ? '<div class="mut">نوٹ: ' + esc(e.fnote) + '</div>' : '') + '</td><td>' + esc(e.platform) + '</td><td>' + esc(e.emp || '—') + '</td><td class="n">' + (Number(e.count) || 1) + '</td><td>' + (e.done ? 'مکمل' : 'باقی') + '</td><td>' + (e.fu ? (e.fdone ? 'مکمل' : esc(e.fdate || 'باقی')) : '—') + '</td></tr>';
+      var loc = locLabel(e), metric = workloadMetricFor(catOf(e), e.heading);
+      var standardMinutes = e.standardMinutes != null ? Number(e.standardMinutes) : Number(metric.standardMinutes) || 0;
+      var frequency = e.frequency != null ? Number(e.frequency) : Number(metric.frequency) || 0;
+      var frequencyPeriod = e.frequencyPeriod || metric.frequencyPeriod || 'monthly';
+      var periodLabel = FREQUENCY_PERIODS.find(function(item) { return item.id === frequencyPeriod; });
+      return '<tr><td>' + esc(e.date) + '</td><td>' + esc(loc || '—') + '</td><td><div class="mut" style="font-size:.78rem">' + esc(catOf(e)) + (e.routineFrequency ? ' · ' + routineFrequencyLabel(e.routineFrequency) : '') + '</div><b>' + esc(e.heading) + '</b>' + (e.desc ? '<div class="mut">' + esc(e.desc) + '</div>' : '') + (e.fnote ? '<div class="mut">نوٹ: ' + esc(e.fnote) + '</div>' : '') + '</td>' +
+        '<td>' + esc(categoryLabel(e.workCategory || metric.workCategory)) + '</td>' +
+        '<td class="n">' + (standardMinutes ? formatMinutes(standardMinutes) : '—') + '</td>' +
+        '<td class="n">' + (frequency ? frequency + ' · ' + esc(periodLabel ? periodLabel.label : 'ماہانہ') : '—') + '</td>' +
+        '<td class="n">' + (standardMinutes ? formatMinutes(workloadMinutesForEntry(e)) : '—') + '</td>' +
+        '<td>' + esc(e.platform) + '</td><td>' + esc(e.emp || '—') + '</td><td class="n">' + (Number(e.count) || 1) + '</td><td>' + (e.done ? 'مکمل' : 'باقی') + '</td><td>' + (e.fu ? (e.fdone ? 'مکمل' : esc(e.fdate || 'باقی')) : '—') + '</td></tr>';
     }).join('') +
     '</tbody></table></div>';
 }
@@ -1370,6 +1379,11 @@ function vReport() {
   var r = range();
   var validRange = !!(r[0] && r[1] && r[0] <= r[1]), L = validRange ? reportEntries(r) : [], D = L.filter(function(e) { return e.done; });
   var solved = D.reduce(function(a, e) { return a + e.count; }, 0), F = L.filter(function(e) { return e.fu; }), FP = F.filter(function(e) { return !e.fdone; }).length;
+  var measuredWorkload = L.reduce(function(total, entry) { return total + workloadMinutesForEntry(entry); }, 0);
+  var measuredTasks = L.filter(function(entry) {
+    var metric = workloadMetricFor(catOf(entry), entry.heading);
+    return entry.standardMinutes != null ? Number(entry.standardMinutes) > 0 : Number(metric.standardMinutes) > 0;
+  }).length;
   var M = [['day', 'روزانہ'], ['week', 'ہفتہ وار'], ['month', 'ماہانہ'], ['year', 'سالانہ'], ['custom', 'من پسند مدت']];
   var inp = rp.mode === 'custom'
     ? '<div class="row"><div><label>آغاز</label><input type="date" value="' + esc(rp.start) + '" onchange="setR(\'start\',this.value)"></div><div><label>اختتام</label><input type="date" value="' + esc(rp.end) + '" onchange="setR(\'end\',this.value)"></div></div>'
@@ -1405,7 +1419,8 @@ function vReport() {
   return '<div class="report-layout">' + printHeader + '<h1>رپورٹ و تجزیہ</h1><div class="report-controls"><div class="tabs noprint report-tabs">' + M.map(function(m) { return '<button class="' + (rp.mode === m[0] ? 'on' : '') + '" onclick="rp.mode=\'' + m[0] + '\';render()">' + m[1] + '</button>'; }).join('') + '</div><div class="noprint report-period">' + inp + '</div>' + filters + '</div>' +
     (!validRange ? '<div class="card" id="msg">تاریخ کی حد درست نہیں۔ آغاز کی تاریخ اختتام سے پہلے رکھیں۔</div>' : '') +
     '<div class="report-period-label">📅 منتخب مدت: ' + r[2] + (rp.prov ? ' · صوبہ: ' + rp.prov : '') + (rp.div ? ' · ڈویژن: ' + rp.div : '') + '</div><div class="report-summary"><div class="stats"><div><b>' + L.length + '</b>کل ٹاسک</div><div><b>' + D.length + '</b>مکمل</div><div><b>' + solved + '</b>حل شدہ مسائل</div></div>' +
-    '<div class="card follow-summary">فالو اپ: کل <b>' + F.length + '</b> · باقی <b>' + FP + '</b> · غیر مکمل ٹاسک <b>' + (L.length - D.length) + '</b></div></div>' +
+    '<div class="card follow-summary">فالو اپ: کل <b>' + F.length + '</b> · باقی <b>' + FP + '</b> · غیر مکمل ٹاسک <b>' + (L.length - D.length) + '</b>' +
+    '<div>مشاہدہ شدہ کام کا بوجھ: <b>' + formatMinutes(measuredWorkload) + '</b> · پیمائش شدہ کام: <b>' + measuredTasks + ' / ' + L.length + '</b></div></div></div>' +
     '<div class="report-breakdowns">' + per +
     tbl('صوبہ وار کارکردگی', grp(L.filter(function(e) { return e.prov; }), function(e) { return e.prov; }), 'صوبہ') +
     tbl('ڈویژن وار کارکردگی', grp(L.filter(function(e) { return e.div; }), function(e) { return e.prov ? e.div + ' (' + e.prov + ')' : e.div; }), 'ڈویژن') +
