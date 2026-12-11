@@ -186,6 +186,14 @@ function workloadMinutesForEntry(entry) {
     : Number(metric.standardMinutes) || 0;
   return Math.max(0, Number(entry.count) || 1) * standardMinutes;
 }
+function syncEntryWorkloadFields(entry, metric) {
+  entry.workCategory = metric.workCategory;
+  entry.standardMinutes = Number(metric.standardMinutes) || 0;
+  entry.frequency = Number(metric.frequency) || 0;
+  entry.frequencyPeriod = metric.frequencyPeriod || 'monthly';
+  entry.workloadMinutes = workloadMinutesForEntry(entry);
+  return entry;
+}
 function workloadMonthlyFactor(period) {
   if (period === 'daily') return 22;
   if (period === 'weekly') return 4.33;
@@ -214,6 +222,9 @@ function saveWorkloadMetric(metric, persist) {
   metric.frequency = Math.max(0, Number(metric.frequency) || 0);
   if (index < 0) S.workload.metrics.push(metric);
   else S.workload.metrics[index] = metric;
+  S.entries.forEach(function(entry) {
+    if (workloadMetricKey(catOf(entry), entry.heading) === key) syncEntryWorkloadFields(entry, metric);
+  });
   if (persist !== false) save();
 }
 function workloadVariance(metric) {
@@ -700,6 +711,8 @@ function addE() {
     frequency: o.frequency,
     frequencyPeriod: o.frequencyPeriod
   }, false);
+  var savedEntry = ed ? S.entries.find(function(x) { return x.id === ed; }) : S.entries[S.entries.length - 1];
+  syncEntryWorkloadFields(savedEntry, workloadMetricFor(o.cat, o.heading));
   msg = '';
   save();
   render();
