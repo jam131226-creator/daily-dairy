@@ -400,6 +400,23 @@ td.n, th.n { width: 72px; text-align: center; font-variant-numeric: tabular-nums
 .workload-metrics table { min-width: 1180px; }
 .workload-metrics input, .workload-metrics select { min-width: 110px; }
 .workload-entry-fields { border-color: color-mix(in srgb, var(--gold) 42%, var(--line)); }
+.entry-workload-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--wa) 38%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--was) 55%, var(--card));
+  color: var(--ink);
+  font-size: .82rem;
+}
+.entry-workload-preview.incomplete {
+  border-color: color-mix(in srgb, var(--gold) 45%, var(--line));
+  background: color-mix(in srgb, var(--warns) 45%, var(--card));
+}
+.entry-workload-preview span { display: flex; flex-direction: column; gap: 2px; }
 .workload-category-descriptions { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .workload-category-descriptions h3 { margin: 0 0 8px; font-size: .95rem; }
 .workload-category-description { display: grid; grid-template-columns: minmax(120px, .35fr) minmax(0, 1fr) auto; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); align-items: start; }

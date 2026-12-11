@@ -341,6 +341,32 @@ function setWorkloadFields() {
   workCategory.value = metric.workCategory;
   frequency.value = metric.frequency || '';
   period.value = metric.frequencyPeriod;
+  updateEntryWorkloadPreview();
+}
+function linkedEntryCount(cat, heading) {
+  return S.entries.filter(function(entry) {
+    return catOf(entry) === cat && entry.heading === heading;
+  }).length;
+}
+function entryWorkloadPreview() {
+  var category = $('#fcat'), heading = $('#fh'), count = $('#fc'), standard = $('#fwmin'), period = $('#fwperiod');
+  if (!category || !heading || !count || !standard || !period) return null;
+  var standardMinutes = Math.max(0, Number(standard.value) || 0);
+  var taskCount = Math.max(1, Number(count.value) || 1);
+  var entryMinutes = taskCount * standardMinutes;
+  return {
+    linked: linkedEntryCount(category.value, heading.value),
+    entryMinutes: entryMinutes,
+    period: period.value
+  };
+}
+function updateEntryWorkloadPreview() {
+  var preview = entryWorkloadPreview(), node = $('#entryWorkloadPreview');
+  if (!preview || !node) return;
+  node.innerHTML = '<span><b>' + formatMinutes(preview.entryMinutes) + '</b> اس اندراج کا بوجھ</span>' +
+    '<span><b>' + preview.linked + '</b> پہلے سے لنک شدہ اندراجات</span>' +
+    '<span>' + (preview.entryMinutes > 0 ? 'رپورٹ میں خودکار شامل ہوگا' : 'پیمائش مکمل کریں') + '</span>';
+  node.classList.toggle('incomplete', preview.entryMinutes <= 0);
 }
 function setProv(p) {
   var d = divsOf(p);
@@ -349,6 +375,7 @@ function setProv(p) {
 function step(n) {
   var i = $('#fc');
   i.value = Math.max(1, (parseInt(i.value) || 1) + n);
+  updateEntryWorkloadPreview();
 }
 function toast(t) {
   var x = $('#toast');
@@ -783,6 +810,7 @@ function vToday() {
   var efrequencyPeriod = e.frequencyPeriod || initialMetric.frequencyPeriod;
   var ep = editId ? (e.prov || '') : (lastProv || '');
   var ediv = editId ? (e.div || '') : (lastDiv || '');
+  var initialLinkedCount = linkedEntryCount(ec, initialHeading);
   var pct = L.length ? Math.round(D.length / L.length * 100) : 0;
   var tableRows = '', nextPendingNumber = 0;
   [{ done: false, label: 'باقی ٹاسک' }, { done: true, label: 'مکمل ٹاسک' }].forEach(function(status) {
@@ -835,18 +863,20 @@ function vToday() {
     '<div class="row"><div><label>صوبہ</label><select id="fprov" onchange="setProv(this.value)"><option value="">— صوبہ منتخب کریں —</option>' + opts(S.provs.map(function(p) { return p.name; }), ep) + '</select></div>' +
     '<div><label>ڈویژن</label><select id="fdiv"><option value="">— ڈویژن منتخب کریں —</option>' + opts(divsOf(ep), ediv) + '</select></div></div>' +
     '<div class="row" style="margin-top:8px"><div><label>ملازم کوڈ</label><input id="fe" inputmode="numeric" placeholder="مثلاً 1045" value="' + esc(e.emp) + '"></div>' +
-    '<div><label>تعداد</label><div class="step"><button type="button" onclick="step(-1)" aria-label="کم">−</button><input id="fc" type="number" min="1" value="' + (e.count || 1) + '"><button type="button" onclick="step(1)" aria-label="زیادہ">+</button></div></div></div>' +
+    '<div><label>تعداد</label><div class="step"><button type="button" onclick="step(-1)" aria-label="کم">−</button><input id="fc" type="number" min="1" value="' + (e.count || 1) + '" oninput="updateEntryWorkloadPreview()"><button type="button" onclick="step(1)" aria-label="زیادہ">+</button></div></div></div>' +
     '<label style="margin-top:8px">تفصیل / نوٹ</label><textarea id="fd" placeholder="اختیاری وضاحت لکھیں...">' + esc(e.desc) + '</textarea></div>' +
 
     '<div class="form-box workload-entry-fields"><div class="form-box-head">3️⃣ کام کی پیمائش</div>' +
-    '<div class="row"><div><label>کام کی نوعیت</label><select id="fwc">' + WORK_CATEGORIES.map(function(category) {
+    '<div class="row"><div><label>کام کی نوعیت</label><select id="fwc" onchange="updateEntryWorkloadPreview()">' + WORK_CATEGORIES.map(function(category) {
       return '<option value="' + category + '"' + (category === eworkCategory ? ' selected' : '') + '>' + categoryLabel(category) + '</option>';
-    }).join('') + '</select></div><div><label>معیارِ وقت (منٹ)</label><input id="fwmin" type="number" min="0" placeholder="مثلاً 15" value="' + (estandardMinutes || '') + '"></div></div>' +
-    '<div class="row" style="margin-top:8px"><div><label>تعداد / frequency</label><input id="fwfreq" type="number" min="0" placeholder="مثلاً 20" value="' + (efrequency || '') + '"></div>' +
-    '<div><label>frequency کی مدت</label><select id="fwperiod">' + FREQUENCY_PERIODS.map(function(period) {
+    }).join('') +     '</select></div><div><label>معیارِ وقت (منٹ)</label><input id="fwmin" type="number" min="0" placeholder="مثلاً 15" value="' + (estandardMinutes || '') + '" oninput="updateEntryWorkloadPreview()"></div></div>' +
+    '<div class="row" style="margin-top:8px"><div><label>تکرار کی تعداد</label><input id="fwfreq" type="number" min="0" placeholder="مثلاً 20" value="' + (efrequency || '') + '" oninput="updateEntryWorkloadPreview()"></div>' +
+    '<div><label>تکرار کی مدت</label><select id="fwperiod" onchange="updateEntryWorkloadPreview()">' + FREQUENCY_PERIODS.map(function(period) {
       return '<option value="' + period.id + '"' + (period.id === efrequencyPeriod ? ' selected' : '') + '>' + period.label + '</option>';
     }).join('') + '</select></div></div>' +
-    '<div class="mut">معیارِ وقت اور تکرار محفوظ ہونے کے بعد کام کے بوجھ کا حساب خودکار ہوگا۔</div></div>' +
+    '<div id="entryWorkloadPreview" class="entry-workload-preview"></div>' +
+    '<div class="mut">یہ معلومات اسی category/heading کے تمام matching entries کے ساتھ linked ہیں؛ رپورٹ میں خودکار دکھیں گی۔' +
+    (initialLinkedCount ? ' پہلے سے ' + initialLinkedCount + ' اندراجات linked ہیں۔' : '') + '</div></div>' +
 
     '<label class="chk"><input type="checkbox" id="ff" ' + (e.fu ? 'checked' : '') + ' onchange="$(\'#fdw\').hidden=!this.checked">فالو اپ درکار ہے</label>' +
     '<div id="fdw" ' + (e.fu ? '' : 'hidden') + ' style="margin-bottom:10px"><label>فالو اپ کی تاریخ</label><input id="ffd" type="date" value="' + (e.fdate || addD(day, 1)) + '"></div>' +
@@ -1670,6 +1700,7 @@ function render() {
     '<div class="nav-actions"><span class="sync-status' + (syncState === 'error' ? ' error' : '') + '" id="sync-status" role="status" title="' + esc(syncDetail || syncLabel()) + '">' + syncLabel() + '</span><button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں" title="لائٹ / ڈارک تھیم">' + (curDark() ? '☀️' : '🌙') + '</button></div>' +
     '<button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں">' + (curDark() ? '☀️' : '🌙') + '</button>';
   if (tab === 'today') filterToday(todaySearch);
+  if (tab === 'today') updateEntryWorkloadPreview();
   if (tab === 'search') filterAllSearch();
 }
 
