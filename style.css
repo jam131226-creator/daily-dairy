@@ -75,6 +75,8 @@ body {
   background: var(--bg);
   color: var(--ink);
   font: 15.5px/1.75 'Noto Naskh Arabic', 'Segoe UI', Tahoma, serif;
+  font-feature-settings: "rlig" 1, "calt" 1, "liga" 1;
+  text-rendering: optimizeLegibility;
   padding-bottom: 88px;
   -webkit-tap-highlight-color: transparent;
 }
@@ -301,6 +303,21 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) translate(1px, -
 .task-title { font-weight: 700; color: var(--ink); font-size: .96rem; line-height: 1.45; }
 .task-desc { color: var(--mut); font-size: .82rem; margin-top: 3px; line-height: 1.5; max-width: 420px; }
 
+.pending-completion-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.pending-completion-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+}
+.pending-completion-summary button { flex: 0 0 auto; }
+
 /* Action Icon Buttons in Table */
 .tbl-actions { display: inline-flex; gap: 5px; align-items: center; justify-content: flex-end; }
 .icon-btn {
@@ -372,6 +389,8 @@ details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }
 .routine-weekdays { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 6px; margin: 6px 0; }
 .routine-day { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--ink); }
 .routine-day input { width: auto; margin: 0; }
+.recurring-duplicates { margin-bottom: 18px; }
+.duplicate-routine-card { margin-bottom: 8px; }
 .drag-handle {
   display: inline-flex;
   flex: 0 0 30px;
@@ -546,7 +565,7 @@ details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }
   .today-layout {
     display: grid;
     grid-template-columns: minmax(380px, 440px) minmax(0, 1fr);
-    grid-template-areas: "date date" "head head" "form list";
+    grid-template-areas: "date date" "head head" "form list" "pending list";
     gap: 0 24px;
     align-items: start;
   }
@@ -571,6 +590,7 @@ details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  .pending-completion { grid-area: pending; }
   .entry-list { grid-area: list; min-width: 0; }
   .entry-list .empty-state { min-height: 420px; }
 

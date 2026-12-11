@@ -27,13 +27,15 @@ var CATS = [
 ];
 
 var PROVS = [
-  { name: 'پنجاب', divs: ['ملتان', 'بہاولپور', 'ڈیرہ غازی خان', 'لاہور', 'فیصل آباد', 'گوجرانوالہ', 'گجرات', 'راولپنڈی', 'ساہیوال', 'سرگودھا'] },
+  { name: 'پنجاب', divs: ['ملتان', 'بہاولپور', 'ڈیرہ غازی خان', 'لاہور', 'فیصل آباد', 'گوجرانوالہ', 'گجرات', 'راولپنڈی', 'ساہیوال', 'سرگودھا', 'شیخوپورہ'] },
   { name: 'سندھ', divs: ['کراچی', 'حیدرآباد', 'سکھر', 'لاڑکانہ', 'میرپورخاص', 'شہید بینظیر آباد'] },
   { name: 'خیبر پختونخوا', divs: ['پشاور', 'مردان', 'مالاکنڈ', 'ہزارہ', 'کوہاٹ', 'بنوں', 'ڈیرہ اسماعیل خان'] },
   { name: 'بلوچستان', divs: ['کوئٹہ', 'قلات', 'ژوب', 'نصیر آباد', 'سبی', 'مکران', 'رخشان', 'لورالائی'] },
   { name: 'گلگت بلتستان', divs: ['گلگت', 'بلتستان', 'دیامر'] },
   { name: 'آزاد کشمیر', divs: ['مظفرآباد', 'میرپور', 'پونچھ'] },
-  { name: 'اسلام آباد', divs: ['وفاقی دارالحکومت'] }
+  { name: 'اسلام آباد', divs: ['وفاقی دارالحکومت'] },
+  { name: 'لاہور', divs: ['لاہور'] },
+  { name: 'کراچی', divs: [] }
 ];
 
 var DEF = { cats: CATS, provs: PROVS, platforms: ['واٹس ایپ', 'جی میل', 'فون کال', 'دیگر'], entries: [], routines: [] };
@@ -152,7 +154,7 @@ function writeFirebase(onSuccess) {
   if (!firebaseRef || !firebaseReady) return;
   var version = localChangeVersion, payload = JSON.parse(JSON.stringify(S));
   setSyncStatus('saving');
-  firebaseRef.set(payload).then(function() {
+  firebaseRef.update(payload).then(function() {
     if (version === localChangeVersion) {
       localChangesPending = false;
       try { localStorage.removeItem(pendingSyncMarker); } catch (error) {
@@ -392,6 +394,14 @@ function taskRow(e, number) {
 }
 
 function tog(id) { var e = S.entries.find(function(x) { return x.id === id; }); e.done = !e.done; save(); render(); }
+function completePendingTask(id) {
+  var entry = S.entries.find(function(x) { return x.id === id; });
+  if (!entry || entry.done) return;
+  entry.done = true;
+  save();
+  render();
+  toast('ٹاسک مکمل ہو گیا');
+}
 function edit(id) { editId = id; var e = S.entries.find(function(x) { return x.id === id; }); day = e.date; render(); scrollTo(0, 0); }
 function del(id) {
   if (delId === id) { S.entries = S.entries.filter(function(x) { return x.id !== id; }); delId = null; save(); }
@@ -423,6 +433,57 @@ function addE() {
   save();
   render();
   toast(ed ? 'تبدیلی محفوظ ہو گئی' : 'اندراج ٹیبل میں شامل ہو گیا');
+}
+
+function pendingIssueKey(entry) {
+  return catOf(entry) + ' — ' + (entry.heading || '');
+}
+function pendingCompletionPanel() {
+  var pending = S.entries.filter(function(entry) { return !entry.done; });
+  var employeeCodes = pending.map(function(entry) { return String(entry.emp || '').trim(); }).filter(function(value, index, values) {
+    return value && values.indexOf(value) === index;
+  }).sort();
+  var issueTypes = pending.map(pendingIssueKey).filter(function(value, index, values) {
+    return value && values.indexOf(value) === index;
+  }).sort();
+  var rows = pending.slice().sort(function(a, b) {
+    return (a.date || '').localeCompare(b.date || '') || (a.id || 0) - (b.id || 0);
+  }).map(function(entry) {
+    return '<tr data-pending-employee="' + esc(String(entry.emp || '').toLowerCase()) + '" data-pending-issue="' + esc(pendingIssueKey(entry).toLowerCase()) + '">' +
+      '<td style="width:42px;text-align:center"><input type="checkbox" aria-label="ٹاسک مکمل کریں" onchange="completePendingTask(' + entry.id + ')"></td>' +
+      '<td>' + esc(entry.date || '—') + '</td><td><b>' + esc(entry.heading || '—') + '</b><div class="mut">' + esc(catOf(entry)) + '</div>' +
+      (entry.desc ? '<div class="task-desc">' + esc(entry.desc) + '</div>' : '') + '</td>' +
+      '<td>' + esc(entry.emp || '—') + '</td></tr>';
+  }).join('');
+  return '<div class="card pending-completion noprint"><h2>✅ کسی بھی تاریخ کا زیر التوا ٹاسک مکمل کریں</h2>' +
+    '<div class="mut">ملازم کوڈ اور مسئلہ کی نوعیت منتخب کریں، پھر مطلوبہ ٹاسک کے سامنے چیک لگائیں۔</div>' +
+    '<div class="pending-completion-fields"><div><label for="pendingEmployee">ملازم کوڈ</label><select id="pendingEmployee" onchange="filterPendingCompletion()"><option value="">تمام ملازم کوڈ</option>' +
+    employeeCodes.map(function(code) { return '<option value="' + esc(code.toLowerCase()) + '">' + esc(code) + '</option>'; }).join('') +
+    '</select></div><div><label for="pendingIssue">مسئلہ / کام کی نوعیت</label><select id="pendingIssue" onchange="filterPendingCompletion()"><option value="">تمام نوعیتیں</option>' +
+    issueTypes.map(function(issue) { return '<option value="' + esc(issue.toLowerCase()) + '">' + esc(issue) + '</option>'; }).join('') +
+    '</select></div></div>' +
+    '<div class="pending-completion-summary"><span id="pendingCompletionCount" class="mut">زیر التوا ٹاسک: ' + pending.length + '</span><button class="s" onclick="clearPendingCompletion()">فلٹر صاف کریں</button></div>' +
+    '<div class="scroll"><table id="pendingCompletionTable" class="task-table"><thead><tr><th>✓</th><th>تاریخ</th><th>مسئلہ / تفصیل</th><th>ملازم کوڈ</th></tr></thead><tbody>' + rows +
+    '<tr id="pendingCompletionEmpty" hidden><td colspan="4" class="empty">منتخب فلٹر کے مطابق کوئی زیر التوا ٹاسک نہیں۔</td></tr></tbody></table></div>' +
+    (pending.length ? '' : '<div class="empty">فی الحال کوئی زیر التوا ٹاسک نہیں۔</div>') + '</div>';
+}
+function filterPendingCompletion() {
+  var employee = $('#pendingEmployee'), issue = $('#pendingIssue');
+  if (!employee || !issue) return;
+  var employeeValue = employee.value, issueValue = issue.value, matches = 0;
+  document.querySelectorAll('#pendingCompletionTable tr[data-pending-employee]').forEach(function(row) {
+    var match = (!employeeValue || row.getAttribute('data-pending-employee') === employeeValue) &&
+      (!issueValue || row.getAttribute('data-pending-issue') === issueValue);
+    row.hidden = !match;
+    if (match) matches++;
+  });
+  $('#pendingCompletionCount').textContent = 'ملنے والے زیر التوا ٹاسک: ' + matches;
+  $('#pendingCompletionEmpty').hidden = matches > 0;
+}
+function clearPendingCompletion() {
+  $('#pendingEmployee').value = '';
+  $('#pendingIssue').value = '';
+  filterPendingCompletion();
 }
 
 function vToday() {
@@ -491,6 +552,8 @@ function vToday() {
     '<div id="fdw" ' + (e.fu ? '' : 'hidden') + ' style="margin-bottom:10px"><label>فالو اپ کی تاریخ</label><input id="ffd" type="date" value="' + (e.fdate || addD(day, 1)) + '"></div>' +
     '<div id="msg">' + esc(msg) + '</div>' +
     '<div class="row"><button class="p big" onclick="addE()">' + (editId ? 'تبدیلی محفوظ کریں' : 'اندراج شامل کریں') + '</button>' + (editId ? '<button class="big" onclick="editId=null;render()">منسوخ</button>' : '') + '</div></div>' +
+
+    pendingCompletionPanel() +
 
     '<section class="entry-list">' + (L.length ? tableHtml : '<div class="card empty empty-state"><span class="empty-icon">📋</span><b>آج کوئی اندراج نہیں</b><span>فارم سے نیا کام شامل کریں، وہ یہاں خوبصورت ٹیبل کی صورت میں نظر آئے گا۔</span></div>') + '</section></div>';
 }
@@ -618,10 +681,62 @@ function deleteRoutine(id) {
   save();
   render();
 }
+function recurringDuplicateGroups() {
+  var groups = {};
+  S.entries.forEach(function(entry) {
+    if (entry.routineId == null) return;
+    var routine = S.routines.find(function(item) { return item.id === entry.routineId; });
+    var frequency = entry.routineFrequency || (routine && routine.frequency);
+    if (['weekly', 'monthly'].indexOf(frequency) < 0) return;
+    var key = String(entry.routineId) + '|' + entry.date;
+    (groups[key] = groups[key] || []).push(entry);
+  });
+  return Object.keys(groups).map(function(key) {
+    var entries = groups[key].slice().sort(function(a, b) {
+      return Number(!!b.done) - Number(!!a.done) || (a.id || 0) - (b.id || 0);
+    });
+    var routine = S.routines.find(function(item) { return item.id === entries[0].routineId; });
+    return {
+      key: key,
+      routine: routine,
+      entries: entries,
+      extras: entries.slice(1)
+    };
+  }).filter(function(group) { return group.extras.length > 0; });
+}
+function deleteRecurringDuplicates() {
+  var key = 'delete-recurring-duplicates';
+  if (delId !== key) {
+    delId = key;
+    render();
+    setTimeout(function() { if (delId === key) { delId = null; render(); } }, 3000);
+    return;
+  }
+  var duplicateIds = {};
+  recurringDuplicateGroups().forEach(function(group) {
+    group.extras.forEach(function(entry) { duplicateIds[String(entry.id)] = true; });
+  });
+  S.entries = S.entries.filter(function(entry) { return !duplicateIds[String(entry.id)]; });
+  delId = null;
+  save();
+  render();
+  toast('اضافی نقل ٹاسک حذف ہو گئے');
+}
 function vRoutines() {
   var editing = routineEditId === null ? null : S.routines.find(function(item) { return item.id === routineEditId; });
   var category = editing ? editing.cat : S.cats[0].name;
   var frequency = editing ? editing.frequency : 'daily';
+  var duplicateGroups = recurringDuplicateGroups();
+  var duplicateSection = '<section class="recurring-duplicates"><h2>⚠️ اضافی ہفتہ وار / ماہانہ ٹاسک (' + duplicateGroups.length + ')</h2>' +
+    (duplicateGroups.length ? '<div class="mut">ہر روٹین اور تاریخ کے لیے ایک ٹاسک رکھا گیا ہے؛ مکمل ٹاسک کو ترجیح دی گئی ہے۔</div>' +
+      duplicateGroups.map(function(group) {
+        var entry = group.entries[0], routine = group.routine || {};
+        return '<div class="card duplicate-routine-card"><div><b>' + esc(entry.heading || routine.heading || 'روٹین ٹاسک') + '</b> ' +
+          '<span class="chip">' + esc(routineFrequencyLabel(entry.routineFrequency || routine.frequency)) + '</span>' +
+          '<div class="mut">تاریخ: ' + esc(entry.date || '—') + ' · نقل اندراجات: ' + group.entries.length + ' · اضافی: ' + group.extras.length + '</div></div></div>';
+      }).join('') +
+      '<button class="p" onclick="deleteRecurringDuplicates()">' + (delId === 'delete-recurring-duplicates' ? 'پکا حذف کریں؟' : 'تمام اضافی نقل ٹاسک حذف کریں') + '</button>'
+      : '<div class="card empty">کوئی اضافی ہفتہ وار یا ماہانہ ٹاسک نہیں ملا۔</div>') + '</section>';
   var routineRows = ROUTINE_FREQUENCIES.map(function(item) {
     var routines = S.routines.filter(function(routine) { return !routine.deleted && routine.frequency === item.id; });
     return '<section><h2>' + item.label + ' (' + routines.length + ')</h2>' + (routines.length ? routines.map(function(routine) {
@@ -637,7 +752,7 @@ function vRoutines() {
     }).join('') + '</select></div><div><label>شروع ہونے کی تاریخ</label><input id="routineStartDate" type="date" value="' + (editing ? editing.startDate : today) + '"></div></div>' +
     '<div id="routineSchedule" style="margin-top:8px">' + routineScheduleFields(frequency, editing) + '</div><div class="mut" style="margin-top:8px">آغاز کی تاریخ روٹین میں محفوظ ہوگی؛ اس سے روزانہ ٹاسک خودکار طور پر نہیں بنیں گے۔</div><div id="msg">' + esc(routineMsg) + '</div>' +
     '<div class="row"><button class="p" onclick="saveRoutine()">' + (editing ? 'تبدیلی محفوظ کریں' : 'روٹین شامل کریں') + '</button>' + (editing ? '<button onclick="cancelRoutineEdit()">منسوخ</button>' : '') + '</div></div>' +
-    '<div class="routine-groups">' + routineRows + '</div></div>';
+    '<div class="routine-groups">' + duplicateSection + routineRows + '</div></div>';
 }
 
 function wStart(s) { var d = parse(s); d.setDate(d.getDate() - (d.getDay() + 1) % 7); return iso(d); }
