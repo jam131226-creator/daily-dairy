@@ -38,7 +38,28 @@ var PROVS = [
   { name: 'کراچی', divs: [] }
 ];
 
-var DEF = { cats: CATS, provs: PROVS, platforms: ['واٹس ایپ', 'جی میل', 'فون کال', 'دیگر'], entries: [], routines: [] };
+var DEF = {
+  cats: CATS,
+  provs: PROVS,
+  platforms: ['واٹس ایپ', 'جی میل', 'فون کال', 'دیگر'],
+  entries: [],
+  routines: [],
+  workload: { capacityMinutes: 9600, metrics: [] }
+};
+var WORK_CATEGORIES = ['core', 'support', 'coordination', 'admin', 'non-value'];
+var WORK_CATEGORY_LABELS = {
+  core: 'بنیادی کام',
+  support: 'سپورٹ کام',
+  coordination: 'کوآرڈینیشن',
+  admin: 'انتظامی کام',
+  'non-value': 'غیر ضروری / دوبارہ کام'
+};
+var FREQUENCY_PERIODS = [
+  { id: 'daily', label: 'روزانہ' },
+  { id: 'weekly', label: 'ہفتہ وار' },
+  { id: 'monthly', label: 'ماہانہ' },
+  { id: 'yearly', label: 'سالانہ' }
+];
 var S = {};
 try { S = JSON.parse(localStorage.getItem('wt1')) || {}; } catch (e) {}
 
@@ -81,6 +102,37 @@ function normalizeState(state) {
       });
     })
     : [];
+  var workload = result.workload && typeof result.workload === 'object' ? result.workload : {};
+  result.workload = {
+    capacityMinutes: Math.max(0, Number(workload.capacityMinutes) || 9600),
+    metrics: Array.isArray(workload.metrics)
+      ? workload.metrics.filter(function(metric) {
+        return metric && typeof metric === 'object' && typeof metric.cat === 'string' &&
+          typeof metric.heading === 'string' &&
+          Number(metric.standardMinutes) >= 0 &&
+          Number(metric.frequency) >= 0 &&
+          ['daily', 'weekly', 'monthly', 'yearly'].indexOf(metric.frequencyPeriod) >= 0;
+      }).map(function(metric) {
+        return Object.assign({}, metric, {
+          standardMinutes: Number(metric.standardMinutes) || 0,
+          frequency: Number(metric.frequency) || 0,
+          frequencyPeriod: metric.frequencyPeriod || 'monthly',
+          workCategory: WORK_CATEGORIES.indexOf(metric.workCategory) >= 0 ? metric.workCategory : 'core'
+        });
+      })
+      : [],
+    actions: Array.isArray(workload.actions)
+      ? workload.actions.filter(function(action) {
+        return action && typeof action === 'object' && typeof action.id === 'number' &&
+          typeof action.title === 'string' && typeof action.status === 'string';
+      }).map(function(action) {
+        return Object.assign({}, action, {
+          priority: ['high', 'medium', 'low'].indexOf(action.priority) >= 0 ? action.priority : 'medium',
+          status: ['open', 'in-progress', 'done'].indexOf(action.status) >= 0 ? action.status : 'open'
+        });
+      })
+      : []
+  };
   if (result.headings) {
     if (result.headings.length) result.cats.push({ name: 'دیگر', items: result.headings });
     delete result.headings;
@@ -92,6 +144,7 @@ S = normalizeState(S);
 var firebaseDb = null, firebaseRef = null, firebaseReady = false, firebaseTimer = null, localChangesPending = false;
 var syncState = 'connecting', syncDetail = '', syncMarker = 'wt1-firebase-migrated';
 var pendingSyncMarker = 'wt1-firebase-pending', localChangeVersion = 0;
+var lastGoodMarker = 'wt1-last-good';
 try { localChangesPending = localStorage.getItem(pendingSyncMarker) === '1'; } catch (e) {}
 
 var lastCat = null, lastProv = '', lastDiv = '';
@@ -103,6 +156,119 @@ function catOf(e) {
 function itemsOf(c) { var x = S.cats.find(function(k) { return k.name === c; }); return x ? x.items : []; }
 function divsOf(p) { var x = S.provs.find(function(k) { return k.name === p; }); return x ? x.divs : []; }
 function taskNumber(c) { var m = String(c || '').match(/^\s*(\d+)/); return m ? Number(m[1]) : 0; }
+function workloadMetricKey(cat, heading) { return String(cat || '') + '\u001f' + String(heading || ''); }
+function workloadMetricFor(cat, heading) {
+  var key = workloadMetricKey(cat, heading);
+  return S.workload.metrics.find(function(metric) {
+    return workloadMetricKey(metric.cat, metric.heading) === key;
+  }) || { cat: cat, heading: heading, workCategory: 'core', standardMinutes: 0, frequency: 0, frequencyPeriod: 'monthly' };
+}
+function workloadMinutesForEntry(entry) {
+  var metric = workloadMetricFor(catOf(entry), entry.heading);
+  var standardMinutes = Number(entry.standardMinutes) >= 0 && entry.standardMinutes != null
+    ? Number(entry.standardMinutes)
+    : Number(metric.standardMinutes) || 0;
+  return Math.max(0, Number(entry.count) || 1) * standardMinutes;
+}
+function workloadMonthlyFactor(period) {
+  if (period === 'daily') return 22;
+  if (period === 'weekly') return 4.33;
+  if (period === 'yearly') return 1 / 12;
+  return 1;
+}
+function workloadTaskMetrics() {
+  var keys = {}, metrics = [];
+  S.entries.forEach(function(entry) {
+    var key = workloadMetricKey(catOf(entry), entry.heading);
+    if (!keys[key]) { keys[key] = true; metrics.push(workloadMetricFor(catOf(entry), entry.heading)); }
+  });
+  S.workload.metrics.forEach(function(metric) {
+    var key = workloadMetricKey(metric.cat, metric.heading);
+    if (!keys[key]) { keys[key] = true; metrics.push(metric); }
+  });
+  return metrics.sort(function(a, b) {
+    return String(a.cat).localeCompare(String(b.cat)) || String(a.heading).localeCompare(String(b.heading));
+  });
+}
+function saveWorkloadMetric(metric, persist) {
+  var key = workloadMetricKey(metric.cat, metric.heading), index = S.workload.metrics.findIndex(function(item) {
+    return workloadMetricKey(item.cat, item.heading) === key;
+  });
+  metric.standardMinutes = Math.max(0, Number(metric.standardMinutes) || 0);
+  metric.frequency = Math.max(0, Number(metric.frequency) || 0);
+  if (index < 0) S.workload.metrics.push(metric);
+  else S.workload.metrics[index] = metric;
+  if (persist !== false) save();
+}
+function workloadVariance(metric) {
+  var observed = Number(metric.observedMinutes) || 0, standard = Number(metric.standardMinutes) || 0;
+  return standard > 0 ? Math.round((observed - standard) / standard * 100) : null;
+}
+function saveTimeStudy(index) {
+  var metric = workloadTaskMetrics()[index];
+  if (!metric) return;
+  var observedMinutes = Number($('#wmObserved' + index).value);
+  var evidence = $('#wmEvidence' + index).value.trim();
+  if (!Number.isFinite(observedMinutes) || observedMinutes < 0) {
+    msg = 'مشاہدہ شدہ وقت صفر یا مثبت عدد میں درج کریں۔';
+    render();
+    return;
+  }
+  saveWorkloadMetric(Object.assign({}, metric, {
+    observedMinutes: observedMinutes,
+    evidence: evidence,
+    studiedAt: today
+  }));
+  msg = '';
+  render();
+  toast('وقت کی پیمائش محفوظ ہو گئی');
+}
+function markWorkloadAction(index) {
+  var action = workloadActionPlan(workloadSummary(workloadMonth))[index];
+  if (!action) return;
+  var stored = Object.assign({}, action, {
+    id: Date.now(),
+    status: 'in-progress',
+    month: workloadMonth,
+    createdAt: today
+  });
+  delete stored.metric;
+  S.workload.actions.push(stored);
+  save();
+  render();
+  toast('کارروائی کا منصوبہ شامل ہو گیا');
+}
+function updateWorkloadAction(id, status) {
+  var action = S.workload.actions.find(function(item) { return item.id === id; });
+  if (!action || ['open', 'in-progress', 'done'].indexOf(status) < 0) return;
+  action.status = status;
+  action.updatedAt = today;
+  save();
+  render();
+  toast(status === 'done' ? 'کارروائی مکمل ہو گئی' : 'کارروائی کی حالت اپ ڈیٹ ہو گئی');
+}
+function deleteWorkloadAction(id) {
+  var action = S.workload.actions.find(function(item) { return item.id === id; });
+  if (!action) return;
+  if (delId !== 'workload-action-' + id) {
+    delId = 'workload-action-' + id;
+    render();
+    setTimeout(function() {
+      if (delId === 'workload-action-' + id) { delId = null; render(); }
+    }, 3000);
+    return;
+  }
+  S.workload.actions = S.workload.actions.filter(function(item) { return item.id !== id; });
+  delId = null;
+  save();
+  render();
+  toast('کارروائی حذف ہو گئی');
+}
+function formatMinutes(minutes) {
+  minutes = Math.max(0, Math.round(Number(minutes) || 0));
+  var hours = Math.floor(minutes / 60), mins = minutes % 60;
+  return hours + ' گھنٹے' + (mins ? ' ' + mins + ' منٹ' : '');
+}
 
 function reportPlatforms() {
   var list = S.platforms.slice();
@@ -113,6 +279,17 @@ function reportPlatforms() {
 }
 function setCat(c) {
   $('#fh').innerHTML = opts(itemsOf(c), '');
+  setWorkloadFields();
+}
+function setWorkloadFields() {
+  var category = $('#fcat'), heading = $('#fh'), standard = $('#fwmin'), workCategory = $('#fwc'),
+    frequency = $('#fwfreq'), period = $('#fwperiod');
+  if (!category || !heading || !standard || !workCategory || !frequency || !period) return;
+  var metric = workloadMetricFor(category.value, heading.value);
+  standard.value = metric.standardMinutes || '';
+  workCategory.value = metric.workCategory;
+  frequency.value = metric.frequency || '';
+  period.value = metric.frequencyPeriod;
 }
 function setProv(p) {
   var d = divsOf(p);
@@ -144,6 +321,19 @@ function persistLocal() {
   try { localStorage.setItem('wt1', JSON.stringify(S)); return true; }
   catch (error) { console.error('Local storage save failed', error); setSyncStatus('error', 'مقامی براؤزر storage میں محفوظ نہیں ہو سکا'); return false; }
 }
+function persistLastGood() {
+  try {
+    localStorage.setItem(lastGoodMarker, JSON.stringify({
+      savedAt: new Date().toISOString(),
+      data: JSON.parse(JSON.stringify(S))
+    }));
+    return true;
+  } catch (error) {
+    console.error('Last good backup save failed', error);
+    setSyncStatus('error', 'آخری محفوظ state کا بیک اپ نہیں بن سکا');
+    return false;
+  }
+}
 function firebaseError(error) {
   var detail = error && ((error.code && error.code + ': ') || '') + (error.message || '') || 'نامعلوم خرابی';
   console.error('Firebase sync failed', error);
@@ -161,6 +351,7 @@ function writeFirebase(onSuccess) {
         console.error('Local sync marker cleanup failed', error);
       }
       setSyncStatus('synced');
+      persistLastGood();
     }
     if (onSuccess) onSuccess();
   }, firebaseError);
@@ -185,6 +376,21 @@ function mergeLocalEntries(remote, local, preserveSettings) {
     }
   });
   if (preserveSettings) {
+    local.workload.metrics.forEach(function(metric) {
+      var index = merged.workload.metrics.findIndex(function(item) {
+        return workloadMetricKey(item.cat, item.heading) === workloadMetricKey(metric.cat, metric.heading);
+      });
+      if (index < 0) merged.workload.metrics.push(metric);
+      else merged.workload.metrics[index] = metric;
+    });
+    if (local.workload.capacityMinutes !== DEF.workload.capacityMinutes) {
+      merged.workload.capacityMinutes = local.workload.capacityMinutes;
+    }
+    local.workload.actions.forEach(function(action) {
+      var index = merged.workload.actions.findIndex(function(item) { return item.id === action.id; });
+      if (index < 0) merged.workload.actions.push(action);
+      else merged.workload.actions[index] = action;
+    });
     local.routines.forEach(function(routine) {
       var index = merged.routines.findIndex(function(item) { return item.id === routine.id; });
       if (index < 0) merged.routines.push(routine);
@@ -229,6 +435,7 @@ function subscribeFirebase() {
     if (firebaseTimer) { clearTimeout(firebaseTimer); firebaseTimer = null; }
     S = incoming;
     persistLocal();
+    persistLastGood();
     render();
     setSyncStatus('synced');
   }, firebaseError);
@@ -260,6 +467,7 @@ function initFirebaseSync() {
     } else S = local;
     if (migrated && !localChangesPending) save();
     persistLocal();
+    persistLastGood();
     firebaseReady = true;
     render();
     if (!remote || migrated || localChangesPending) {
@@ -376,11 +584,16 @@ function locLabel(e) {
 function taskRow(e, number) {
   var fu = e.fu ? '<span class="chip W">' + (e.fdone ? '✓ مکمل' : '📅 ' + esc(e.fdate || 'باقی')) + '</span>' : '<span class="mut">—</span>';
   var loc = locLabel(e);
+  var metric = workloadMetricFor(catOf(e), e.heading);
+  var standardMinutes = e.standardMinutes != null ? Number(e.standardMinutes) : Number(metric.standardMinutes) || 0;
+  var workloadChip = standardMinutes > 0
+    ? '<span class="chip">' + esc(WORK_CATEGORY_LABELS[e.workCategory || metric.workCategory] || 'بنیادی کام') + ' · ' + formatMinutes(workloadMinutesForEntry(e)) + '</span>'
+    : '';
   var searchable = [e.emp, e.heading, e.desc, catOf(e), e.count].concat(e.routineId != null ? [routineFrequencyLabel(e.routineFrequency)] : []).map(function(value) { return String(value || '').toLowerCase(); }).join(' ');
   return '<tr class="' + (e.done ? 'is-done' : '') + '" data-search="' + esc(searchable) + '">' +
     '<td style="width:40px;text-align:center"><input type="checkbox" aria-label="مکمل" ' + (e.done ? 'checked' : '') + ' onchange="tog(' + e.id + ')"></td>' +
     '<td><div class="task-title">' + (number ? '<span class="task-number">' + number + '.</span> ' : '') + esc(e.heading) +
-    (e.routineId != null ? ' <span class="chip">' + esc(routineFrequencyLabel(e.routineFrequency)) + '</span>' : '') + '</div>' +
+    (e.routineId != null ? ' <span class="chip">' + esc(routineFrequencyLabel(e.routineFrequency)) + '</span>' : '') + workloadChip + '</div>' +
     (e.desc ? '<div class="task-desc">' + esc(e.desc) + '</div>' : '') + '</td>' +
     '<td>' + (loc ? '<span class="chip LOC">📍 ' + esc(loc) + '</span>' : '<span class="mut">—</span>') +
     (e.emp ? ' <span class="chip">کوڈ: ' + esc(e.emp) + '</span>' : '') + '</td>' +
@@ -420,6 +633,10 @@ function addE() {
     emp: g('fe'),
     desc: g('fd'),
     count: Math.max(1, parseInt(g('fc')) || 1),
+    workCategory: g('fwc'),
+    standardMinutes: Math.max(0, Number(g('fwmin')) || 0),
+    frequency: Math.max(0, Number(g('fwfreq')) || 0),
+    frequencyPeriod: g('fwperiod'),
     fu: $('#ff').checked,
     fdate: g('ffd')
   };
@@ -429,6 +646,14 @@ function addE() {
   lastDiv = o.div;
   if (ed) { Object.assign(S.entries.find(function(x) { return x.id === ed; }), o); editId = null; }
   else S.entries.push(Object.assign({ id: Date.now(), date: day, done: false, fdone: false, fnote: '' }, o));
+  saveWorkloadMetric({
+    cat: o.cat,
+    heading: o.heading,
+    workCategory: o.workCategory,
+    standardMinutes: o.standardMinutes,
+    frequency: o.frequency,
+    frequencyPeriod: o.frequencyPeriod
+  }, false);
   msg = '';
   save();
   render();
@@ -491,6 +716,12 @@ function vToday() {
   var solved = D.reduce(function(a, e) { return a + e.count; }, 0);
   var e = S.entries.find(function(x) { return x.id === editId; }) || {};
   var ec = e.heading ? catOf(e) : (lastCat || S.cats[0].name);
+  var initialHeading = e.heading || itemsOf(ec)[0] || '';
+  var initialMetric = workloadMetricFor(ec, initialHeading);
+  var eworkCategory = e.workCategory || initialMetric.workCategory;
+  var estandardMinutes = e.standardMinutes != null ? e.standardMinutes : initialMetric.standardMinutes;
+  var efrequency = e.frequency != null ? e.frequency : initialMetric.frequency;
+  var efrequencyPeriod = e.frequencyPeriod || initialMetric.frequencyPeriod;
   var ep = editId ? (e.prov || '') : (lastProv || '');
   var ediv = editId ? (e.div || '') : (lastDiv || '');
   var pct = L.length ? Math.round(D.length / L.length * 100) : 0;
@@ -538,7 +769,7 @@ function vToday() {
     '<div class="card noprint entry-form"><h2>' + (editId ? '✏️ اندراج میں ترمیم' : '➕ نیا اندراج شامل کریں') + '</h2>' +
     '<div class="form-box"><div class="form-box-head">1️⃣ کام کی نوعیت</div>' +
     '<label>ٹاسک (زمرہ)</label><select id="fcat" onchange="setCat(this.value)">' + S.cats.map(function(c) { return '<option value="' + esc(c.name) + '"' + (c.name === ec ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + (ec && !S.cats.some(function(c) { return c.name === ec; }) ? '<option selected>' + esc(ec) + '</option>' : '') + '</select>' +
-    '<label style="margin-top:8px">عنوان</label><select id="fh">' + opts(itemsOf(ec), e.heading) + '</select>' +
+    '<label style="margin-top:8px">عنوان</label><select id="fh" onchange="setWorkloadFields()">' + opts(itemsOf(ec), e.heading) + '</select>' +
     '</div>' +
 
     '<div class="form-box"><div class="form-box-head">2️⃣ علاقہ اور تفصیلات</div>' +
@@ -547,6 +778,16 @@ function vToday() {
     '<div class="row" style="margin-top:8px"><div><label>ملازم کوڈ</label><input id="fe" inputmode="numeric" placeholder="مثلاً 1045" value="' + esc(e.emp) + '"></div>' +
     '<div><label>تعداد</label><div class="step"><button type="button" onclick="step(-1)" aria-label="کم">−</button><input id="fc" type="number" min="1" value="' + (e.count || 1) + '"><button type="button" onclick="step(1)" aria-label="زیادہ">+</button></div></div></div>' +
     '<label style="margin-top:8px">تفصیل / نوٹ</label><textarea id="fd" placeholder="اختیاری وضاحت لکھیں...">' + esc(e.desc) + '</textarea></div>' +
+
+    '<div class="form-box workload-entry-fields"><div class="form-box-head">3️⃣ کام کی پیمائش</div>' +
+    '<div class="row"><div><label>کام کی نوعیت</label><select id="fwc">' + WORK_CATEGORIES.map(function(category) {
+      return '<option value="' + category + '"' + (category === eworkCategory ? ' selected' : '') + '>' + WORK_CATEGORY_LABELS[category] + '</option>';
+    }).join('') + '</select></div><div><label>معیارِ وقت (منٹ)</label><input id="fwmin" type="number" min="0" placeholder="مثلاً 15" value="' + (estandardMinutes || '') + '"></div></div>' +
+    '<div class="row" style="margin-top:8px"><div><label>تعداد / frequency</label><input id="fwfreq" type="number" min="0" placeholder="مثلاً 20" value="' + (efrequency || '') + '"></div>' +
+    '<div><label>frequency کی مدت</label><select id="fwperiod">' + FREQUENCY_PERIODS.map(function(period) {
+      return '<option value="' + period.id + '"' + (period.id === efrequencyPeriod ? ' selected' : '') + '>' + period.label + '</option>';
+    }).join('') + '</select></div></div>' +
+    '<div class="mut">معیارِ وقت اور تکرار محفوظ ہونے کے بعد کام کے بوجھ کا حساب خودکار ہوگا۔</div></div>' +
 
     '<label class="chk"><input type="checkbox" id="ff" ' + (e.fu ? 'checked' : '') + ' onchange="$(\'#fdw\').hidden=!this.checked">فالو اپ درکار ہے</label>' +
     '<div id="fdw" ' + (e.fu ? '' : 'hidden') + ' style="margin-bottom:10px"><label>فالو اپ کی تاریخ</label><input id="ffd" type="date" value="' + (e.fdate || addD(day, 1)) + '"></div>' +
@@ -753,6 +994,239 @@ function vRoutines() {
     '<div id="routineSchedule" style="margin-top:8px">' + routineScheduleFields(frequency, editing) + '</div><div class="mut" style="margin-top:8px">آغاز کی تاریخ روٹین میں محفوظ ہوگی؛ اس سے روزانہ ٹاسک خودکار طور پر نہیں بنیں گے۔</div><div id="msg">' + esc(routineMsg) + '</div>' +
     '<div class="row"><button class="p" onclick="saveRoutine()">' + (editing ? 'تبدیلی محفوظ کریں' : 'روٹین شامل کریں') + '</button>' + (editing ? '<button onclick="cancelRoutineEdit()">منسوخ</button>' : '') + '</div></div>' +
     '<div class="routine-groups">' + duplicateSection + routineRows + '</div></div>';
+}
+
+var workloadMonth = today.slice(0, 7);
+function setWorkloadMonth(value) {
+  if (!value) return;
+  workloadMonth = value;
+  render();
+}
+function saveWorkloadCapacity() {
+  var hours = Number($('#workloadCapacityHours').value);
+  if (!Number.isFinite(hours) || hours < 0) {
+    msg = 'دستیاب capacity درست گھنٹوں میں درج کریں۔';
+    render();
+    return;
+  }
+  S.workload.capacityMinutes = Math.round(hours * 60);
+  msg = '';
+  save();
+  render();
+  toast('دستیاب capacity محفوظ ہو گئی');
+}
+function saveWorkloadMetricRow(index) {
+  var metric = workloadTaskMetrics()[index];
+  if (!metric) return;
+  var standardMinutes = Number($('#wmStandard' + index).value);
+  var frequency = Number($('#wmFrequency' + index).value);
+  if (!Number.isFinite(standardMinutes) || standardMinutes < 0 ||
+      !Number.isFinite(frequency) || frequency < 0) {
+    msg = 'معیارِ وقت اور frequency صفر یا مثبت عدد میں درج کریں۔';
+    render();
+    return;
+  }
+  saveWorkloadMetric({
+    cat: metric.cat,
+    heading: metric.heading,
+    workCategory: $('#wmCategory' + index).value,
+    standardMinutes: standardMinutes,
+    frequency: frequency,
+    frequencyPeriod: $('#wmPeriod' + index).value
+  });
+  msg = '';
+  render();
+  toast('کام کی پیمائش محفوظ ہو گئی');
+}
+function workloadSummary(month) {
+  var entries = S.entries.filter(function(entry) { return String(entry.date || '').slice(0, 7) === month; });
+  var actualMinutes = entries.reduce(function(total, entry) { return total + workloadMinutesForEntry(entry); }, 0);
+  var completedMinutes = entries.filter(function(entry) { return entry.done; }).reduce(function(total, entry) {
+    return total + workloadMinutesForEntry(entry);
+  }, 0);
+  var capacityMinutes = Number(S.workload.capacityMinutes) || 0;
+  var projectedMinutes = S.workload.metrics.reduce(function(total, metric) {
+    return total + (Number(metric.standardMinutes) || 0) * (Number(metric.frequency) || 0) * workloadMonthlyFactor(metric.frequencyPeriod);
+  }, 0);
+  var utilization = capacityMinutes > 0 ? Math.round(projectedMinutes / capacityMinutes * 100) : 0;
+  var gap = projectedMinutes - capacityMinutes;
+  var measured = workloadTaskMetrics().filter(function(metric) { return Number(metric.standardMinutes) > 0; }).length;
+  return {
+    entries: entries,
+    actualMinutes: actualMinutes,
+    completedMinutes: completedMinutes,
+    projectedMinutes: projectedMinutes,
+    capacityMinutes: capacityMinutes,
+    utilization: utilization,
+    gap: gap,
+    measured: measured,
+    totalTasks: workloadTaskMetrics().length
+  };
+}
+function workloadCategoryRows() {
+  var rows = {};
+  workloadTaskMetrics().forEach(function(metric) {
+    var category = metric.workCategory || 'core';
+    if (!rows[category]) rows[category] = { projected: 0, observed: 0, tasks: 0 };
+    rows[category].projected += (Number(metric.standardMinutes) || 0) * (Number(metric.frequency) || 0) * workloadMonthlyFactor(metric.frequencyPeriod);
+    rows[category].tasks++;
+  });
+  S.entries.forEach(function(entry) {
+    var metric = workloadMetricFor(catOf(entry), entry.heading);
+    var category = entry.workCategory || metric.workCategory || 'core';
+    if (!rows[category]) rows[category] = { projected: 0, observed: 0, tasks: 0 };
+    rows[category].observed += workloadMinutesForEntry(entry);
+  });
+  return WORK_CATEGORIES.map(function(category) {
+    return [category, rows[category] || { projected: 0, observed: 0, tasks: 0 }];
+  });
+}
+function workloadRecommendations(summary) {
+  var missing = summary.totalTasks - summary.measured;
+  var recommendations = [];
+  var status = 'data';
+  var statusLabel = 'پیمائش مکمل کریں';
+  if (summary.measured === 0) {
+    recommendations.push('پہلے ہر کام کا معیارِ وقت اور تکرار وقت و حرکت کی پیمائش سے تصدیق کریں۔');
+    recommendations.push('کم از کم بنیادی اور بار بار ہونے والے کاموں کی پیمائش شروع کریں۔');
+  } else if (summary.utilization > 100) {
+    status = 'overloaded';
+    statusLabel = 'کام کا بوجھ زیادہ ہے';
+    recommendations.push('پہلے عمل کو آسان/خودکار کریں؛ پھر کام کو دوسروں میں تقسیم کریں۔');
+    recommendations.push('غیر ضروری مراحل، انتظار، نقل کام اور دوبارہ کام کی فہرست بنا کر کم کریں۔');
+    recommendations.push('صلاحیت بڑھانے سے پہلے زیادہ تعداد والے کاموں کا معیاری وقت دوبارہ تصدیق کریں۔');
+  } else if (summary.utilization >= 80) {
+    status = 'balanced';
+    statusLabel = 'صلاحیت مناسب ہے';
+    recommendations.push('موجودہ عمل برقرار رکھیں اور زیادہ بوجھ کے ادوار کے لیے اضافی صلاحیت محفوظ کریں۔');
+    recommendations.push('ہر ماہ معیاری وقت اور تکرار کو اصل ڈیٹا سے موازنہ کریں۔');
+  } else {
+    status = 'underutilized';
+    statusLabel = 'صلاحیت دستیاب ہے';
+    recommendations.push('کام کی تقسیم یا عمل میں بہتری کے لیے دستیاب صلاحیت استعمال کریں۔');
+    recommendations.push('کم بوجھ والے کاموں کو باہمی تربیت اور مہارت فروغ میں لگائیں۔');
+  }
+  if (missing > 0) {
+    recommendations.unshift(missing + ' کاموں کی پیمائش ابھی موجود نہیں؛ نتائج میں غیر یقینی صورتحال ہے۔');
+  }
+  return { status: status, statusLabel: statusLabel, recommendations: recommendations };
+}
+function workloadActionPlan(summary) {
+  var actions = [];
+  workloadTaskMetrics().forEach(function(metric) {
+    var variance = workloadVariance(metric);
+    if (variance != null && variance > 20) {
+      actions.push({
+        priority: 'high',
+        title: metric.heading + ': observed time standard سے ' + variance + '% زیادہ',
+        action: 'process mapping، waiting/rework اور unnecessary steps identify کریں۔',
+        metric: metric
+      });
+    }
+  });
+  if (summary.utilization > 100) {
+    actions.unshift({
+      priority: 'high',
+      title: 'صلاحیت سے زیادہ بوجھ',
+      action: 'زیادہ تعداد والے کام خودکار/آسان کریں اور کام دوبارہ تقسیم کریں۔'
+    });
+  }
+  if (summary.totalTasks - summary.measured > 0) {
+    actions.push({
+      priority: 'medium',
+      title: 'معیاری وقت موجود نہیں',
+      action: (summary.totalTasks - summary.measured) + ' کاموں کی وقت و حرکت کی پیمائش کریں۔'
+    });
+  }
+  if (!actions.length) {
+    actions.push({
+      priority: 'low',
+      title: 'مسلسل بہتری',
+      action: 'ہر ماہ معیاری وقت، تکرار اور مشاہدہ شدہ وقت کا موازنہ کریں۔'
+    });
+  }
+  return actions.sort(function(a, b) {
+    var rank = { high: 0, medium: 1, low: 2 };
+    return rank[a.priority] - rank[b.priority];
+  });
+}
+function vWorkload() {
+  var summary = workloadSummary(workloadMonth), metrics = workloadTaskMetrics();
+  var recommendations = workloadRecommendations(summary);
+  var actionPlan = workloadActionPlan(summary);
+  var status = summary.gap > 0 ? 'صلاحیت سے ' + formatMinutes(summary.gap) + ' زیادہ بوجھ' :
+    summary.gap < 0 ? formatMinutes(Math.abs(summary.gap)) + ' صلاحیت دستیاب' : 'بوجھ اور صلاحیت برابر';
+  var statusClass = summary.gap > 0 ? 'bad' : summary.gap < 0 ? 'good' : '';
+  var categoryRows = workloadCategoryRows().map(function(row) {
+    return '<tr><td>' + esc(WORK_CATEGORY_LABELS[row[0]]) + '</td><td class="n">' + row[1].tasks + '</td>' +
+      '<td class="n">' + formatMinutes(row[1].observed) + '</td><td class="n">' + formatMinutes(row[1].projected) + '</td></tr>';
+  }).join('');
+  var metricRows = metrics.map(function(metric, index) {
+    var variance = workloadVariance(metric);
+    return '<tr><td><b>' + esc(metric.heading) + '</b><div class="mut">' + esc(metric.cat) + '</div></td>' +
+      '<td><select id="wmCategory' + index + '">' + WORK_CATEGORIES.map(function(category) {
+        return '<option value="' + category + '"' + (category === metric.workCategory ? ' selected' : '') + '>' + WORK_CATEGORY_LABELS[category] + '</option>';
+      }).join('') + '</select></td>' +
+      '<td><input id="wmStandard' + index + '" type="number" min="0" value="' + (metric.standardMinutes || '') + '" placeholder="منٹ"></td>' +
+      '<td><input id="wmFrequency' + index + '" type="number" min="0" value="' + (metric.frequency || '') + '" placeholder="تعداد"></td>' +
+      '<td><select id="wmPeriod' + index + '">' + FREQUENCY_PERIODS.map(function(period) {
+        return '<option value="' + period.id + '"' + (period.id === metric.frequencyPeriod ? ' selected' : '') + '>' + period.label + '</option>';
+      }).join('') + '</select></td>' +
+      '<td><input id="wmObserved' + index + '" type="number" min="0" value="' + (metric.observedMinutes || '') + '" placeholder="منٹ"></td>' +
+      '<td><span class="' + (variance != null && variance > 20 ? 'bad-text' : '') + '">' + (variance == null ? '—' : (variance > 0 ? '+' : '') + variance + '%') + '</span></td>' +
+      '<td><input id="wmEvidence' + index + '" value="' + esc(metric.evidence || '') + '" placeholder="نمونے/نوٹ"></td>' +
+      '<td><button class="s" onclick="saveTimeStudy(' + index + ')">وقت کی پیمائش</button></td>' +
+      '<td><button class="s p" onclick="saveWorkloadMetricRow(' + index + ')">محفوظ</button></td></tr>';
+  }).join('');
+  var actionRows = actionPlan.map(function(action, index) {
+    return '<tr><td><span class="priority ' + action.priority + '">' + (action.priority === 'high' ? 'اعلی' : action.priority === 'medium' ? 'درمیانہ' : 'کم') + '</span></td>' +
+      '<td><b>' + esc(action.title) + '</b><div class="mut">' + esc(action.action) + '</div></td>' +
+      '<td><button class="s" onclick="markWorkloadAction(' + index + ')">عمل میں لائیں</button></td></tr>';
+  }).join('');
+  var savedActionRows = S.workload.actions.slice().sort(function(a, b) {
+    return String(b.month || '').localeCompare(String(a.month || '')) || (a.id || 0) - (b.id || 0);
+  }).map(function(action) {
+    var statusLabel = action.status === 'done' ? 'مکمل' : action.status === 'in-progress' ? 'عمل جاری' : 'زیر التوا';
+    return '<tr><td><span class="priority ' + action.priority + '">' + (action.priority === 'high' ? 'اعلی' : action.priority === 'medium' ? 'درمیانہ' : 'کم') + '</span></td>' +
+      '<td><b>' + esc(action.title) + '</b><div class="mut">' + esc(action.action) + '</div><div class="mut">مہینہ: ' + esc(action.month || '—') + ' · ' + esc(statusLabel) + '</div></td>' +
+      '<td><select aria-label="Action کی حالت" onchange="updateWorkloadAction(' + action.id + ',this.value)">' +
+      ['open', 'in-progress', 'done'].map(function(status) {
+        return '<option value="' + status + '"' + (action.status === status ? ' selected' : '') + '>' + (status === 'done' ? 'مکمل' : status === 'in-progress' ? 'عمل جاری' : 'زیر التوا') + '</option>';
+      }).join('') + '</select></td>' +
+      '<td><button class="s d" onclick="deleteWorkloadAction(' + action.id + ')">' + (delId === 'workload-action-' + action.id ? 'پکا حذف؟' : 'حذف') + '</button></td></tr>';
+  }).join('');
+  var recommendationRows = recommendations.recommendations.map(function(recommendation) {
+    return '<li>' + esc(recommendation) + '</li>';
+  }).join('');
+  return '<div class="workload-layout"><div class="workload-print-header"><h1>کام کا بوجھ انتظامی رپورٹ</h1>' +
+    '<div>مہینہ: ' + esc(workloadMonth) + ' · تاریخِ پرنٹ: ' + esc(fmt(today)) + '</div></div>' +
+    '<h1>کام کا بوجھ انتظام</h1>' +
+    '<div class="mut">کام کی مقدار، تکرار، معیارِ وقت، دستیاب صلاحیت اور بوجھ کا فرق ڈیٹا کی بنیاد پر منظم کریں۔</div>' +
+    '<div class="card workload-controls"><div class="row"><div><label>ماہ منتخب کریں</label><input type="month" value="' + esc(workloadMonth) + '" onchange="setWorkloadMonth(this.value)"></div>' +
+    '<div><label>دستیاب صلاحیت (گھنٹے / ماہ)</label><input id="workloadCapacityHours" type="number" min="0" value="' + (summary.capacityMinutes / 60) + '"></div>' +
+    '<div><button class="p" onclick="saveWorkloadCapacity()">صلاحیت محفوظ کریں</button></div></div>' +
+    '<div class="mut">PDF کی مثال کے مطابق ابتدائی دستیاب صلاحیت 160 گھنٹے فی ماہ ہے۔</div></div>' +
+    '<div class="workload-stats stats"><div><b>' + formatMinutes(summary.actualMinutes) + '</b>مشاہدہ شدہ کام کا بوجھ</div>' +
+    '<div><b>' + formatMinutes(summary.projectedMinutes) + '</b>ضروری کام کا بوجھ</div>' +
+    '<div><b>' + summary.utilization + '%</b>صلاحیت کا استعمال</div></div>' +
+    '<div class="card workload-gap ' + statusClass + '"><h2>صلاحیت کا فرق</h2><div><b>' + esc(status) + '</b></div>' +
+    '<div class="mut">پیمائش شدہ کام: ' + summary.measured + ' / ' + summary.totalTasks + ' · مکمل کام کا بوجھ: ' + formatMinutes(summary.completedMinutes) + '</div></div>' +
+    '<div class="card workload-recommendations ' + recommendations.status + '"><h2>ڈیٹا کی بنیاد پر کارروائی کا منصوبہ</h2>' +
+    '<div class="workload-status"><b>' + esc(recommendations.statusLabel) + '</b><span class="mut">استعمال: ' + summary.utilization + '% · ' +
+    'پیمائش شدہ: ' + summary.measured + '/' + summary.totalTasks + '</span></div><ul>' + recommendationRows + '</ul>' +
+    '<div class="mut">اہم اصول: پہلے عمل میں بہتری کریں، پھر اہلکاروں/صلاحیت کا فیصلہ کریں۔</div></div>' +
+    '<div class="card workload-actions scroll"><h2>ماہانہ بہتری کا کارروائی منصوبہ</h2>' +
+    '<table><thead><tr><th>ترجیح</th><th>کارروائی / ثبوت</th><th>عمل</th></tr></thead><tbody>' + actionRows + '</tbody></table></div>' +
+    '<div class="card workload-saved-actions scroll"><h2>محفوظ کارروائی منصوبہ (' + S.workload.actions.length + ')</h2>' +
+    '<table><thead><tr><th>ترجیح</th><th>کارروائی / ثبوت</th><th>حالت</th><th>عمل</th></tr></thead><tbody>' +
+    (savedActionRows || '<tr><td colspan="4" class="empty">ابھی کوئی کارروائی محفوظ نہیں۔</td></tr>') + '</tbody></table></div>' +
+    '<div class="card scroll"><h2>کام کی نوعیت کے مطابق بوجھ</h2><table><thead><tr><th>نوعیت</th><th class="n">کام</th><th class="n">مشاہدہ شدہ</th><th class="n">متوقع</th></tr></thead><tbody>' +
+    categoryRows + '</tbody></table></div>' +
+    '<div class="card workload-metrics scroll"><h2>تمام کاموں کی پیمائش</h2><div class="mut">ہر کام کے لیے معیارِ وقت (منٹ)، تکرار اور مدت درج کریں۔</div>' +
+    '<table><thead><tr><th>کام / عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار</th><th>مدت</th><th>مشاہدہ شدہ</th><th>فرق</th><th>ثبوت / نوٹ</th><th>وقت کی پیمائش</th><th>عمل</th></tr></thead><tbody>' +
+    (metricRows || '<tr><td colspan="10" class="empty">کوئی ٹاسک دستیاب نہیں۔</td></tr>') + '</tbody></table></div>' +
+    '<div class="row noprint workload-export"><button class="p" onclick="exportXlsx()">📊 ایکسل ڈاؤنلوڈ</button>' +
+    '<button class="p" onclick="window.print()">🖨️ پی ڈی ایف / پرنٹ</button></div></div>';
 }
 
 function wStart(s) { var d = parse(s); d.setDate(d.getDate() - (d.getDay() + 1) % 7); return iso(d); }
@@ -1032,6 +1506,7 @@ function restoreD() {
 }
 
 function vSet() {
+  var lastGood = lastGoodBackupInfo();
   return '<div class="settings-layout"><h1>ترتیبات</h1><div class="card settings-actions"><h2>ٹاسک اور عنوانات</h2><div class="mut">⠿ کو پکڑ کر ترتیب بدلیں، یا الف ب کا بٹن دبائیں۔</div><div class="row" style="margin:6px 0"><input id="ncat" placeholder="نیا ٹاسک / زمرہ"><button class="p" style="flex:none" onclick="addC()">شامل کریں</button><button class="s" onclick="sortSettings(\'category\',0)">ٹاسک الف ب ترتیب</button></div><button class="s" onclick="restoreD()">ڈیفالٹ ٹاسک و صوبے بحال کریں</button><div>' + esc(msg) + '</div></div>' +
     '<div class="settings-categories">' + S.cats.map(function(c, ci) { return '<details class="card setting-category" ondragover="event.preventDefault()" ondrop="dropSetting(event,\'category\',' + ci + ',0)" ' + (openCat === ci ? 'open' : '') + '><summary><span class="drag-handle" draggable="true" ondragstart="dragSetting(event,\'category\',' + ci + ',0)" title="کھینچ کر ترتیب بدلیں" aria-label="کھینچ کر ترتیب بدلیں">⠿</span><b>' + esc(c.name) + '</b> <span class="mut">(' + c.items.length + ')</span></summary>' + settingControl('category', ci, 0, c.name) + c.items.map(function(x, ii) { return settingControl('item', ci, ii, x); }).join('') + '<div class="row settings-add-item" style="margin-top:6px"><input id="ni' + ci + '" placeholder="نیا عنوان" onkeydown="if(event.key===\'Enter\')addI(' + ci + ')"><button class="p s" onclick="addI(' + ci + ')">شامل</button><button class="s" onclick="sortSettings(\'item\',' + ci + ')">عنوانات الف ب ترتیب</button></div></details>'; }).join('') + '</div>' +
 
@@ -1040,26 +1515,74 @@ function vSet() {
     S.provs.map(function(p, pi) { return '<details class="setting-category" style="border-bottom:1px solid var(--line);padding:6px 0" ' + (openProv === pi ? 'open' : '') + '><summary><b>' + esc(p.name) + '</b> <span class="mut">(' + p.divs.length + ' ڈویژن)</span></summary><div class="row it"><span><b>' + esc(p.name) + '</b></span><button class="s d" onclick="delProv(' + pi + ')">' + (delId === 'del-prov-' + pi ? 'پکا حذف؟' : 'صوبہ حذف') + '</button></div>' + p.divs.map(function(d, di) { return '<div class="row it"><span>' + esc(d) + '</span><button class="s d" onclick="delDiv(' + pi + ',' + di + ')">' + (delId === 'del-div-' + pi + '-' + di ? 'پکا حذف؟' : 'حذف') + '</button></div>'; }).join('') + '<div class="row" style="margin-top:6px"><input id="ndiv' + pi + '" placeholder="نیا ڈویژن (مثلاً ملتان)" onkeydown="if(event.key===\'Enter\')addDiv(' + pi + ')"><button class="p s" onclick="addDiv(' + pi + ')">ڈویژن شامل</button></div></details>'; }).join('') + '</div>' +
 
     '<div class="card"><h2>پلیٹ فارم</h2><div class="row"><input id="nplatforms" placeholder="نیا نام لکھیں" onkeydown="if(event.key===\'Enter\')addL(\'platforms\')"><button class="p" onclick="addL(\'platforms\')">شامل کریں</button><button class="s" onclick="sortSettings(\'platform\',0)">الف ب ترتیب</button></div>' + S.platforms.map(function(x, i) { return settingControl('platform', i, 0, x); }).join('') + '</div>' +
-    '<div class="card"><h2>بیک اپ</h2><div class="mut">Sync حالت: <span class="sync-status' + (syncState === 'error' ? ' error' : '') + '" id="sync-status-settings" role="status" title="' + esc(syncDetail || syncLabel()) + '">' + syncLabel() + '</span></div><div class="mut">ڈیٹا اسی براؤزر میں محفوظ رہتا ہے اور Firebase Realtime Database کے ساتھ sync ہوتا ہے۔</div><textarea id="bk" placeholder="بیک اپ یہاں آئے گا یا بحال کرنے کے لیے یہاں پیسٹ کریں"></textarea><div class="row" style="margin-top:6px"><button onclick="$(\'#bk\').value=JSON.stringify(S)">بیک اپ دکھائیں</button><button onclick="rest()">بیک اپ بحال کریں</button></div></div></div></div>';
+    '<div class="card"><h2>بیک اپ</h2><div class="mut">Sync حالت: <span class="sync-status' + (syncState === 'error' ? ' error' : '') + '" id="sync-status-settings" role="status" title="' + esc(syncDetail || syncLabel()) + '">' + syncLabel() + '</span></div><div class="mut">ڈیٹا Firebase کے ساتھ sync ہوتا ہے۔ محفوظ رکھنے کے لیے JSON backup ڈاؤنلوڈ کریں۔</div>' +
+    '<div class="mut">آخری محفوظ state: ' + (lastGood ? esc(lastGood.savedAt) : 'دستیاب نہیں') + '</div><textarea id="bk" placeholder="بیک اپ یہاں آئے گا یا بحال کرنے کے لیے یہاں پیسٹ کریں"></textarea><div class="row" style="margin-top:6px"><button onclick="showBackup()">بیک اپ دکھائیں</button><button class="p" onclick="downloadBackup()">JSON ڈاؤنلوڈ</button><button onclick="rest()">بیک اپ بحال کریں</button>' +
+    (lastGood ? '<button onclick="restoreLastGood()">آخری محفوظ state</button>' : '') + '</div></div></div></div>';
 }
 
 function rest() {
   try {
-    var o = JSON.parse($('#bk').value);
-    if (!Array.isArray(o.entries)) throw 0;
+    var parsed = JSON.parse($('#bk').value), o = parsed && parsed.data ? parsed.data : parsed;
+    if (!Array.isArray(o.entries) || !Array.isArray(o.cats) || !Array.isArray(o.provs) || !Array.isArray(o.platforms)) throw 0;
+    if (o.entries.some(function(entry) { return !entry || typeof entry !== 'object' || !validISODate(entry.date); })) throw 0;
     S = normalizeState(o);
     save();
-    msg = 'بحال ہو گیا۔';
-  } catch (e) { msg = 'بیک اپ درست نہیں۔'; }
+    msg = 'بیک اپ بحال ہو گیا۔';
+  } catch (e) { msg = 'بیک اپ درست نہیں؛ entries، cats، provs اور platforms موجود ہونا ضروری ہیں۔'; }
   render();
+}
+
+function backupPayload() {
+  return {
+    exportedAt: new Date().toISOString(),
+    appVersion: 2,
+    data: JSON.parse(JSON.stringify(S))
+  };
+}
+function downloadBackup() {
+  var payload = backupPayload(), blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+  var url = URL.createObjectURL(blob), link = document.createElement('a');
+  link.href = url;
+  link.download = 'daily-dairy-backup-' + iso(new Date()) + '.json';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+  toast('JSON بیک اپ ڈاؤنلوڈ ہو گیا');
+}
+function lastGoodBackupInfo() {
+  try {
+    var backup = JSON.parse(localStorage.getItem(lastGoodMarker) || 'null');
+    return backup && backup.data && backup.savedAt ? backup : null;
+  } catch (error) {
+    console.error('Last good backup read failed', error);
+    return null;
+  }
+}
+function restoreLastGood() {
+  var backup = lastGoodBackupInfo();
+  if (!backup) {
+    msg = 'آخری محفوظ بیک اپ دستیاب نہیں۔';
+    render();
+    return;
+  }
+  S = normalizeState(backup.data);
+  persistLocal();
+  save();
+  msg = 'آخری محفوظ state بحال ہو گئی۔';
+  render();
+  toast('آخری محفوظ بیک اپ بحال ہو گیا');
+}
+function showBackup() {
+  $('#bk').value = JSON.stringify(backupPayload(), null, 2);
 }
 
 function render() {
   var fp = S.entries.filter(function(e) { return e.fu && !e.fdone; }).length;
-  $('#app').innerHTML = { today: vToday, search: vSearch, follow: vFollow, report: vReport, set: vSet, routines: vRoutines }[tab]();
+  $('#app').innerHTML = { today: vToday, search: vSearch, workload: vWorkload, follow: vFollow, report: vReport, set: vSet, routines: vRoutines }[tab]();
   $('#nav').innerHTML =
     '<div class="nav-brand"><div class="logo-badge">📒</div><div class="nav-brand-text"><b>روزانہ ورک لوڈ ٹریکر</b><span>DAILY DIARY</span></div></div>' +
-    '<div class="nav-links">' + [['today', '<i>📅</i>آج'], ['search', '<i>🔍</i>تلاش'], ['routines', '<i>🔁</i>روٹین'], ['follow', '<i>🔔</i>فالو اپ' + (fp ? ' (' + fp + ')' : '')], ['report', '<i>📊</i>رپورٹ'], ['set', '<i>⚙️</i>ترتیبات']].map(function(t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" onclick="go(\'' + t[0] + '\')">' + t[1] + '</button>'; }).join('') + '</div>' +
+    '<div class="nav-links">' + [['today', '<i>📅</i>آج'], ['search', '<i>🔍</i>تلاش'], ['workload', '<i>📐</i>کام کا بوجھ'], ['routines', '<i>🔁</i>روٹین'], ['follow', '<i>🔔</i>فالو اپ' + (fp ? ' (' + fp + ')' : '')], ['report', '<i>📊</i>رپورٹ'], ['set', '<i>⚙️</i>ترتیبات']].map(function(t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" onclick="go(\'' + t[0] + '\')">' + t[1] + '</button>'; }).join('') + '</div>' +
     '<div class="nav-actions"><span class="sync-status' + (syncState === 'error' ? ' error' : '') + '" id="sync-status" role="status" title="' + esc(syncDetail || syncLabel()) + '">' + syncLabel() + '</span><button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں" title="لائٹ / ڈارک تھیم">' + (curDark() ? '☀️' : '🌙') + '</button></div>' +
     '<button class="theme-btn" onclick="toggleTheme()" aria-label="تھیم بدلیں">' + (curDark() ? '☀️' : '🌙') + '</button>';
   if (tab === 'today') filterToday(todaySearch);
@@ -1068,10 +1591,37 @@ function render() {
 
 function repRows(L) {
   return L.slice().sort(function(a, b) { return a.date < b.date ? -1 : 1; }).map(function(e) {
-    return { 'تاریخ': e.date, 'صوبہ': e.prov || '', 'ڈویژن': e.div || '', 'ٹاسک': catOf(e), 'دورانیہ': e.routineFrequency ? routineFrequencyLabel(e.routineFrequency) : '', 'عنوان': e.heading, 'پلیٹ فارم': e.platform, 'ملازم کوڈ': e.emp, 'تعداد': e.count, 'تفصیل': e.desc, 'حالت': e.done ? 'مکمل' : 'باقی', 'فالو اپ': e.fu ? (e.fdone ? 'مکمل' : 'باقی') : '', 'فالو اپ تاریخ': e.fu ? e.fdate : '', 'فالو اپ نوٹ': e.fnote || '' };
+    var metric = workloadMetricFor(catOf(e), e.heading);
+    return { 'تاریخ': e.date, 'صوبہ': e.prov || '', 'ڈویژن': e.div || '', 'کام': catOf(e), 'دورانیہ': e.routineFrequency ? routineFrequencyLabel(e.routineFrequency) : '', 'عنوان': e.heading, 'پلیٹ فارم': e.platform, 'ملازم کوڈ': e.emp, 'تعداد': e.count, 'کام کی نوعیت': WORK_CATEGORY_LABELS[e.workCategory || metric.workCategory] || '', 'معیارِ وقت (منٹ)': e.standardMinutes != null ? e.standardMinutes : metric.standardMinutes, 'کام کا بوجھ (منٹ)': workloadMinutesForEntry(e), 'تفصیل': e.desc, 'حالت': e.done ? 'مکمل' : 'باقی', 'فالو اپ': e.fu ? (e.fdone ? 'مکمل' : 'باقی') : '', 'فالو اپ تاریخ': e.fu ? e.fdate : '', 'فالو اپ نوٹ': e.fnote || '' };
   });
 }
 function sumRows(L, fn) { return grp(L, fn).map(function(x) { return { 'نام': x[0], 'کل': x[1].t, 'مکمل': x[1].d, 'حل شدہ مسائل': x[1].c }; }); }
+function workloadExportRows() {
+  return workloadTaskMetrics().map(function(metric) {
+    var projected = (Number(metric.standardMinutes) || 0) * (Number(metric.frequency) || 0) * workloadMonthlyFactor(metric.frequencyPeriod);
+    return {
+      'کام': metric.cat,
+      'عنوان': metric.heading,
+      'کام کی نوعیت': WORK_CATEGORY_LABELS[metric.workCategory] || '',
+      'معیارِ وقت (منٹ)': metric.standardMinutes,
+      'تکرار': metric.frequency,
+      'مدت': FREQUENCY_PERIODS.find(function(period) { return period.id === metric.frequencyPeriod; }).label,
+      'ماہانہ ضروری بوجھ (منٹ)': projected
+    };
+  });
+}
+function workloadActionExportRows() {
+  return (S.workload.actions || []).map(function(action) {
+    return {
+      'مہینہ': action.month || '',
+      'ترجیح': action.priority === 'high' ? 'اعلی' : action.priority === 'medium' ? 'درمیانہ' : 'کم',
+      'کارروائی': action.title || '',
+      'تفصیل': action.action || '',
+      'حالت': action.status === 'done' ? 'مکمل' : action.status === 'in-progress' ? 'عمل جاری' : 'زیر التوا',
+      'تاریخ': action.createdAt || ''
+    };
+  });
+}
 function compareRows(L, prev) {
   var metrics = [
     ['کل اندراجات', function(x) { return x.length; }],
@@ -1097,7 +1647,7 @@ function exportXlsx() {
   }
   var wb = XLSX.utils.book_new();
   var prior = previousRange(r), prev = reportEntries(prior);
-  [['اندراجات', repRows(L)], ['صوبہ وار', sumRows(L.filter(function(e) { return e.prov; }), function(e) { return e.prov; })], ['ڈویژن وار', sumRows(L.filter(function(e) { return e.div; }), function(e) { return e.prov ? e.div + ' (' + e.prov + ')' : e.div; })], ['ٹاسک وار', sumRows(L, catOf)], ['عنوان وار', sumRows(L, function(e) { return e.heading; })], ['پلیٹ فارم وار', sumRows(L, function(e) { return e.platform; })], ['ملازم کوڈ وار', sumRows(L.filter(function(e) { return e.emp; }), function(e) { return e.emp; })], ['مدت کا موازنہ', compareRows(L, prev)]].forEach(function(s) {
+  [['اندراجات', repRows(L)], ['بوجھ کی پیمائش', workloadExportRows()], ['کارروائی منصوبہ', workloadActionExportRows()], ['صوبہ وار', sumRows(L.filter(function(e) { return e.prov; }), function(e) { return e.prov; })], ['ڈویژن وار', sumRows(L.filter(function(e) { return e.div; }), function(e) { return e.prov ? e.div + ' (' + e.prov + ')' : e.div; })], ['کام وار', sumRows(L, catOf)], ['عنوان وار', sumRows(L, function(e) { return e.heading; })], ['پلیٹ فارم وار', sumRows(L, function(e) { return e.platform; })], ['ملازم کوڈ وار', sumRows(L.filter(function(e) { return e.emp; }), function(e) { return e.emp; })], ['مدت کا موازنہ', compareRows(L, prev)]].forEach(function(s) {
     if (s[1].length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(s[1]), s[0]);
   });
   wb.Workbook = { Views: [{ RTL: true }] };

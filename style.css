@@ -372,6 +372,36 @@ td.n, th.n { width: 72px; text-align: center; font-variant-numeric: tabular-nums
 .report-period { margin-bottom: 10px; }
 .follow-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+/* ===== Workload Management ===== */
+.workload-layout { max-width: 100%; }
+.workload-print-header { display: none; }
+.workload-controls { margin-top: 12px; }
+.workload-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 12px; }
+.workload-stats div { min-height: 92px; display: flex; flex-direction: column; justify-content: center; }
+.workload-stats b { font-size: 1.25rem; line-height: 1.35; }
+.workload-gap { border-inline-start: 5px solid var(--gold); }
+.workload-gap.good { border-inline-start-color: var(--wa); }
+.workload-gap.bad { border-inline-start-color: var(--bad); }
+.workload-gap > div:first-of-type { font-size: 1.08rem; color: var(--ink); }
+.workload-recommendations { border-inline-start: 5px solid var(--gold); }
+.workload-recommendations.overloaded { border-inline-start-color: var(--bad); }
+.workload-recommendations.balanced { border-inline-start-color: var(--wa); }
+.workload-recommendations.underutilized { border-inline-start-color: var(--ca); }
+.workload-status { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.workload-recommendations ul { margin: 6px 0 10px; padding-inline-start: 22px; }
+.workload-recommendations li { margin: 4px 0; }
+.workload-actions table { min-width: 720px; }
+.workload-saved-actions table { min-width: 760px; }
+.priority { display: inline-block; border-radius: 99px; padding: 2px 10px; font-size: .78rem; font-weight: 700; }
+.priority.high { background: var(--gms); color: var(--bad); }
+.priority.medium { background: var(--warns); color: var(--warn); }
+.priority.low { background: var(--acs); color: var(--ac); }
+.bad-text { color: var(--bad); font-weight: 700; }
+.workload-metrics table { min-width: 1180px; }
+.workload-metrics input, .workload-metrics select { min-width: 110px; }
+.workload-entry-fields { border-color: color-mix(in srgb, var(--gold) 42%, var(--line)); }
+.workload-export { margin-top: 12px; }
+
 /* ===== Settings ===== */
 details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }
 .setting-category summary { display: flex; align-items: center; gap: 8px; list-style: none; padding: 2px 0 8px; }
@@ -662,6 +692,11 @@ details.card summary { cursor: pointer; padding: 2px 0; font-size: 1rem; }
   .print-meta span b { color: #000 !important; }
 
   .report-layout { display: block !important; }
+  .workload-layout { display: block !important; }
+  .workload-print-header { display: block !important; border-bottom: 2px solid #0b6b57; padding-bottom: 8px; margin-bottom: 12px; }
+  .workload-layout > h1:first-of-type { display: none !important; }
+  .workload-layout .card { break-inside: avoid; }
+  .workload-metrics table, .workload-actions table, .workload-saved-actions table { min-width: 0 !important; font-size: 8pt !important; }
   .report-layout > h1, .report-period-label { display: none !important; }
 
   .report-summary { display: block !important; margin-bottom: 14px; }
