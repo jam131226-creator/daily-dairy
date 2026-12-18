@@ -247,13 +247,14 @@ function workloadMonthlyFactor(period) {
 }
 function workloadTaskMetrics() {
   var keys = {}, metrics = [];
-  S.entries.forEach(function(entry) {
-    var key = workloadMetricKey(catOf(entry), entry.heading);
-    if (!keys[key]) { keys[key] = true; metrics.push(workloadMetricFor(catOf(entry), entry.heading)); }
-  });
-  S.workload.metrics.forEach(function(metric) {
-    var key = taskCategoryStorageKey(metric.cat, metric.heading);
-    if (!keys[key]) { keys[key] = true; metrics.push(metric); }
+  S.cats.forEach(function(category) {
+    category.items.forEach(function(heading) {
+      var key = workloadMetricKey(category.name, heading);
+      if (!keys[key]) {
+        keys[key] = true;
+        metrics.push(workloadMetricFor(category.name, heading));
+      }
+    });
   });
   return metrics.sort(function(a, b) {
     return String(a.cat).localeCompare(String(b.cat)) || String(a.heading).localeCompare(String(b.heading));
@@ -1198,6 +1199,15 @@ function saveWorkloadMetricRow(index) {
   render();
   toast('کام کی پیمائش محفوظ ہو گئی');
 }
+function editWorkloadSetting(type, ci, ii) {
+  go('set');
+  startSettingEdit(type, ci, ii);
+}
+function deleteWorkloadSetting(type, ci, ii) {
+  delId = null;
+  go('set');
+  deleteSetting(type, ci, ii);
+}
 function workloadSummary(month) {
   var entries = S.entries.filter(function(entry) { return String(entry.date || '').slice(0, 7) === month; });
   var actualMinutes = entries.reduce(function(total, entry) { return total + workloadMinutesForEntry(entry); }, 0);
@@ -1351,22 +1361,34 @@ function vWorkload() {
     return '<div class="workload-category-description"><div><b>' + esc(categoryLabel(category)) + '</b>' +
       '<span>' + esc(categoryDescription(category)) + '</span></div><button class="s noprint" onclick="startCategoryEdit(\'' + category + '\')">ترمیم</button></div>';
   }).join('');
-  var metricRows = metrics.map(function(metric, index) {
-    var variance = workloadVariance(metric);
-    return '<tr><td><b>' + esc(metric.heading) + '</b><div class="mut">' + esc(metric.cat) + '</div></td>' +
-      '<td><select id="wmCategory' + index + '">' + WORK_CATEGORIES.map(function(category) {
-        return '<option value="' + category + '"' + (category === metric.workCategory ? ' selected' : '') + '>' + categoryLabel(category) + '</option>';
-      }).join('') + '</select></td>' +
-      '<td><input id="wmStandard' + index + '" type="number" min="0" value="' + (metric.standardMinutes || '') + '" placeholder="منٹ"></td>' +
-      '<td><input id="wmFrequency' + index + '" type="number" min="0" value="' + (metric.frequency || '') + '" placeholder="تعداد"></td>' +
-      '<td><select id="wmPeriod' + index + '">' + FREQUENCY_PERIODS.map(function(period) {
-        return '<option value="' + period.id + '"' + (period.id === metric.frequencyPeriod ? ' selected' : '') + '>' + period.label + '</option>';
-      }).join('') + '</select></td>' +
-      '<td><input id="wmObserved' + index + '" type="number" min="0" value="' + (metric.observedMinutes || '') + '" placeholder="منٹ"></td>' +
-      '<td><span class="' + (variance != null && variance > 20 ? 'bad-text' : '') + '">' + (variance == null ? '—' : (variance > 0 ? '+' : '') + variance + '%') + '</span></td>' +
-      '<td><input id="wmEvidence' + index + '" value="' + esc(metric.evidence || '') + '" placeholder="نمونے/نوٹ"></td>' +
-      '<td><button class="s" onclick="saveTimeStudy(' + index + ')">وقت کی پیمائش</button></td>' +
-      '<td><button class="s p" onclick="saveWorkloadMetricRow(' + index + ')">محفوظ</button></td></tr>';
+  var metricRows = S.cats.map(function(category, categoryIndex) {
+    var categoryMetrics = metrics.filter(function(metric) { return metric.cat === category.name; });
+    var rows = '<tr><td colspan="10"><b>' + esc(category.name) + '</b></td><td>' +
+      '<button class="s" onclick="editWorkloadSetting(\'category\',' + categoryIndex + ',0)">ترمیم</button> ' +
+      '<button class="s d" onclick="deleteWorkloadSetting(\'category\',' + categoryIndex + ',0)">حذف</button></td></tr>';
+    if (!categoryMetrics.length) {
+      return rows + '<tr><td colspan="11" class="empty">اس کیٹیگری میں کوئی کام شامل نہیں۔</td></tr>';
+    }
+    return rows + categoryMetrics.map(function(metric) {
+      var index = metrics.indexOf(metric), headingIndex = category.items.indexOf(metric.heading);
+      var variance = workloadVariance(metric);
+      return '<tr><td><b>' + esc(metric.heading) + '</b></td>' +
+        '<td><select id="wmCategory' + index + '">' + WORK_CATEGORIES.map(function(workCategory) {
+          return '<option value="' + workCategory + '"' + (workCategory === metric.workCategory ? ' selected' : '') + '>' + categoryLabel(workCategory) + '</option>';
+        }).join('') + '</select></td>' +
+        '<td><input id="wmStandard' + index + '" type="number" min="0" value="' + (metric.standardMinutes || '') + '" placeholder="منٹ"></td>' +
+        '<td><input id="wmFrequency' + index + '" type="number" min="0" value="' + (metric.frequency || '') + '" placeholder="تعداد"></td>' +
+        '<td><select id="wmPeriod' + index + '">' + FREQUENCY_PERIODS.map(function(period) {
+          return '<option value="' + period.id + '"' + (period.id === metric.frequencyPeriod ? ' selected' : '') + '>' + period.label + '</option>';
+        }).join('') + '</select></td>' +
+        '<td><input id="wmObserved' + index + '" type="number" min="0" value="' + (metric.observedMinutes || '') + '" placeholder="منٹ"></td>' +
+        '<td><span class="' + (variance != null && variance > 20 ? 'bad-text' : '') + '">' + (variance == null ? '—' : (variance > 0 ? '+' : '') + variance + '%') + '</span></td>' +
+        '<td><input id="wmEvidence' + index + '" value="' + esc(metric.evidence || '') + '" placeholder="نمونے/نوٹ"></td>' +
+        '<td><button class="s" onclick="saveTimeStudy(' + index + ')">وقت کی پیمائش</button></td>' +
+        '<td><button class="s p" onclick="saveWorkloadMetricRow(' + index + ')">محفوظ</button></td>' +
+        '<td><button class="s" onclick="editWorkloadSetting(\'item\',' + categoryIndex + ',' + headingIndex + ')">ترمیم</button> ' +
+        '<button class="s d" onclick="deleteWorkloadSetting(\'item\',' + categoryIndex + ',' + headingIndex + ')">حذف</button></td></tr>';
+    }).join('');
   }).join('');
   var actionRows = actionPlan.map(function(action, index) {
     return '<tr><td><span class="priority ' + action.priority + '">' + (action.priority === 'high' ? 'اعلی' : action.priority === 'medium' ? 'درمیانہ' : 'کم') + '</span></td>' +
@@ -1415,9 +1437,9 @@ function vWorkload() {
     '<div class="card scroll"><h2>کام کی نوعیت کے مطابق بوجھ</h2><table><thead><tr><th>نوعیت</th><th class="n">کام</th><th class="n">مشاہدہ شدہ</th><th class="n">متوقع</th></tr></thead><tbody>' +
     categoryRows + '</tbody></table><div class="workload-category-descriptions"><h3>نوعیتوں کا مختصر مطلب</h3>' +
     categoryDescriptions + '</div></div>' +
-    '<div class="card workload-metrics scroll"><h2>تمام کاموں کی پیمائش</h2><div class="mut">ہر کام کے لیے معیارِ وقت (منٹ)، تکرار اور مدت درج کریں۔</div>' +
-    '<table><thead><tr><th>کام / عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار</th><th>مدت</th><th>مشاہدہ شدہ</th><th>فرق</th><th>ثبوت / نوٹ</th><th>وقت کی پیمائش</th><th>عمل</th></tr></thead><tbody>' +
-    (metricRows || '<tr><td colspan="10" class="empty">کوئی ٹاسک دستیاب نہیں۔</td></tr>') + '</tbody></table></div>' +
+    '<div class="card workload-metrics scroll"><h2>تمام کاموں کی پیمائش</h2><div class="mut">Settings کی تمام کیٹیگریز اور کام یہاں دکھائے جاتے ہیں۔ نام کی ترمیم یا حذف Settings کے ساتھ sync ہوگی۔</div>' +
+    '<table><thead><tr><th>کام / عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار</th><th>مدت</th><th>مشاہدہ شدہ</th><th>فرق</th><th>ثبوت / نوٹ</th><th>وقت کی پیمائش</th><th>پیمائش محفوظ</th><th>کام کی ترتیب</th></tr></thead><tbody>' +
+    (metricRows || '<tr><td colspan="11" class="empty">کوئی کیٹیگری دستیاب نہیں۔</td></tr>') + '</tbody></table></div>' +
     '<div class="row noprint workload-export"><button class="p" onclick="exportXlsx()">📊 ایکسل ڈاؤنلوڈ</button>' +
     '<button class="p" onclick="window.print()">🖨️ پی ڈی ایف / پرنٹ</button></div></div>';
 }
