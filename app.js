@@ -1241,6 +1241,23 @@ function workloadCategoryRows() {
     return [category, rows[category] || { projected: 0, observed: 0, tasks: 0 }];
   });
 }
+function workloadTaskCategoryRows() {
+  var rows = {};
+  workloadTaskMetrics().forEach(function(metric) {
+    var category = metric.cat;
+    if (!rows[category]) rows[category] = { projected: 0, observed: 0, tasks: 0 };
+    rows[category].projected += (Number(metric.standardMinutes) || 0) * (Number(metric.frequency) || 0) * workloadMonthlyFactor(metric.frequencyPeriod);
+    rows[category].tasks++;
+  });
+  S.entries.forEach(function(entry) {
+    var category = catOf(entry);
+    if (!rows[category]) rows[category] = { projected: 0, observed: 0, tasks: 0 };
+    rows[category].observed += workloadMinutesForEntry(entry);
+  });
+  return S.cats.map(function(category) {
+    return [category.name, rows[category.name] || { projected: 0, observed: 0, tasks: 0 }];
+  });
+}
 function workloadRecommendations(summary) {
   var missing = summary.totalTasks - summary.measured;
   var recommendations = [];
@@ -1321,6 +1338,10 @@ function vWorkload() {
     return '<tr><td>' + esc(categoryLabel(row[0])) + '</td><td class="n">' + row[1].tasks + '</td>' +
       '<td class="n">' + formatMinutes(row[1].observed) + '</td><td class="n">' + formatMinutes(row[1].projected) + '</td></tr>';
   }).join('');
+  var taskCategoryRows = workloadTaskCategoryRows().map(function(row) {
+    return '<tr><td>' + esc(row[0]) + '</td><td class="n">' + row[1].tasks + '</td>' +
+      '<td class="n">' + formatMinutes(row[1].observed) + '</td><td class="n">' + formatMinutes(row[1].projected) + '</td></tr>';
+  }).join('');
   var categoryDescriptions = WORK_CATEGORIES.map(function(category) {
     if (categoryEditId === category) {
       return '<div class="workload-category-description editing"><div><label>عنوان</label><input id="categoryLabel-' + category + '" value="' + esc(categoryLabel(category)) + '"></div>' +
@@ -1389,6 +1410,8 @@ function vWorkload() {
     '<div class="card workload-saved-actions scroll"><h2>محفوظ کارروائی منصوبہ (' + S.workload.actions.length + ')</h2>' +
     '<table><thead><tr><th>ترجیح</th><th>کارروائی / ثبوت</th><th>حالت</th><th>عمل</th></tr></thead><tbody>' +
     (savedActionRows || '<tr><td colspan="4" class="empty">ابھی کوئی کارروائی محفوظ نہیں۔</td></tr>') + '</tbody></table></div>' +
+    '<div class="card scroll"><h2>ٹاسک کیٹیگری کے مطابق بوجھ</h2><table><thead><tr><th>کیٹیگری</th><th class="n">کام</th><th class="n">مشاہدہ شدہ</th><th class="n">متوقع</th></tr></thead><tbody>' +
+    taskCategoryRows + '</tbody></table></div>' +
     '<div class="card scroll"><h2>کام کی نوعیت کے مطابق بوجھ</h2><table><thead><tr><th>نوعیت</th><th class="n">کام</th><th class="n">مشاہدہ شدہ</th><th class="n">متوقع</th></tr></thead><tbody>' +
     categoryRows + '</tbody></table><div class="workload-category-descriptions"><h3>نوعیتوں کا مختصر مطلب</h3>' +
     categoryDescriptions + '</div></div>' +
