@@ -38,6 +38,21 @@ test('standard changes preserve observed study and update linked estimates',()=>
   assert.equal(run("workloadMetricFor('A','H').observedMinutes"),18);
   assert.equal(run('workloadMinutesForEntry(S.entries[0])'),90);
 });
+test('actual diary time stays separate from workload standard and reports extra time',()=>{
+  const {run,get}=fixture();
+  run("S.entries[0].actualMinutes=45");
+  assert.equal(run('workloadMinutesForEntry(S.entries[0])'),45);
+  assert.equal(run('actualMinutesForEntry(S.entries[0])'),45);
+  assert.equal(run('extraMinutesForEntry(S.entries[0])'),0);
+  run("S.entries[0].actualMinutes=60");
+  assert.equal(run("workloadMetricFor('A','H').standardMinutes"),15);
+  assert.equal(run('workloadMinutesForEntry(S.entries[0])'),45);
+  assert.equal(run('actualMinutesForEntry(S.entries[0])'),60);
+  assert.equal(run('extraMinutesForEntry(S.entries[0])'),15);
+  const s=get("workloadSummary('2026-12')");
+  assert.equal(s.actualMinutes,80);
+  assert.equal(s.projectedMinutes,680);
+});
 test('deleting heading preserves history and stops its planned workload',()=>{
   const {run,get}=fixture();
   run("S.routines.push({id:7,cat:'A',heading:'H'});deleteSetting('item',0,0)");

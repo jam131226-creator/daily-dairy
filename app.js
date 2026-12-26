@@ -149,6 +149,7 @@ function normalizeState(state) {
       if (e.frequency != null && Number.isFinite(Number(e.frequency)) && Number(e.frequency) >= 0) item.frequency = Number(e.frequency);
       if (['daily', 'weekly', 'monthly', 'yearly'].indexOf(e.frequencyPeriod) >= 0) item.frequencyPeriod = e.frequencyPeriod;
       if (e.workloadMinutes != null && Number.isFinite(Number(e.workloadMinutes)) && Number(e.workloadMinutes) >= 0) item.workloadMinutes = Number(e.workloadMinutes);
+      if (e.actualMinutes != null && Number.isFinite(Number(e.actualMinutes)) && Number(e.actualMinutes) >= 0) item.actualMinutes = Number(e.actualMinutes);
       if (typeof e.routineId === 'number' && Number.isSafeInteger(e.routineId) && e.routineId > 0) item.routineId = e.routineId;
       if (['daily', 'weekly', 'monthly', 'yearly'].indexOf(e.routineFrequency) >= 0) item.routineFrequency = e.routineFrequency;
       return item;
@@ -384,6 +385,14 @@ function archiveTaskEntries(cat, heading) {
 function workloadMinutesForEntry(entry) {
   return positiveCount(entry.count) * entryMeasurement(entry).standardMinutes;
 }
+function actualMinutesForEntry(entry) {
+  return entry.actualMinutes != null && Number.isFinite(Number(entry.actualMinutes)) && Number(entry.actualMinutes) >= 0
+    ? Number(entry.actualMinutes)
+    : workloadMinutesForEntry(entry);
+}
+function extraMinutesForEntry(entry) {
+  return actualMinutesForEntry(entry) - workloadMinutesForEntry(entry);
+}
 function syncEntryWorkloadFields(entry, metric) {
   entry.workCategory = metric.workCategory;
   entry.standardMinutes = Number(metric.standardMinutes) || 0;
@@ -515,13 +524,14 @@ function setCat(c) {
 }
 function setWorkloadFields() {
   var category = $('#fcat'), heading = $('#fh'), standard = $('#fwmin'), workCategory = $('#fwc'),
-    frequency = $('#fwfreq'), period = $('#fwperiod');
-  if (!category || !heading || !standard || !workCategory || !frequency || !period) return;
+    frequency = $('#fwfreq'), period = $('#fwperiod'), actual = $('#fwactual'), count = $('#fc');
+  if (!category || !heading || !standard || !workCategory || !frequency || !period || !actual) return;
   var metric = workloadMetricFor(category.value, heading.value);
   standard.value = metric.standardMinutes || '';
   workCategory.value = metric.workCategory;
   frequency.value = metric.frequency || '';
   period.value = metric.frequencyPeriod;
+  if (count) actual.value = positiveCount(count.value) * nonnegative(metric.standardMinutes) || '';
   updateEntryWorkloadPreview();
 }
 function linkedEntryCount(cat, heading) {
@@ -530,21 +540,26 @@ function linkedEntryCount(cat, heading) {
   }).length;
 }
 function entryWorkloadPreview() {
-  var category = $('#fcat'), heading = $('#fh'), count = $('#fc'), standard = $('#fwmin'), period = $('#fwperiod');
-  if (!category || !heading || !count || !standard || !period) return null;
+  var category = $('#fcat'), heading = $('#fh'), count = $('#fc'), standard = $('#fwmin'), actual = $('#fwactual'), period = $('#fwperiod');
+  if (!category || !heading || !count || !standard || !actual || !period) return null;
   var standardMinutes = nonnegative(standard.value);
   var taskCount = positiveCount(count.value);
-  var entryMinutes = taskCount * standardMinutes;
+  var plannedMinutes = taskCount * standardMinutes;
+  var actualMinutes = actual.value.trim() === '' ? plannedMinutes : nonnegative(actual.value);
   return {
     linked: linkedEntryCount(category.value, heading.value),
-    entryMinutes: entryMinutes,
+    entryMinutes: actualMinutes,
+    plannedMinutes: plannedMinutes,
+    extraMinutes: actualMinutes - plannedMinutes,
     period: period.value
   };
 }
 function updateEntryWorkloadPreview() {
   var preview = entryWorkloadPreview(), node = $('#entryWorkloadPreview');
   if (!preview || !node) return;
-  node.innerHTML = '<span><b>' + formatMinutes(preview.entryMinutes) + '</b> اس اندراج کا بوجھ</span>' +
+  node.innerHTML = '<span><b>' + formatMinutes(preview.plannedMinutes) + '</b> ورک لوڈ کا معیاری وقت</span>' +
+    '<span><b>' + formatMinutes(preview.entryMinutes) + '</b> اس اندراج کا اصل وقت</span>' +
+    '<span><b>' + formatMinutes(Math.abs(preview.extraMinutes)) + '</b> ' + (preview.extraMinutes >= 0 ? 'زیادہ وقت' : 'کم وقت') + '</span>' +
     '<span><b>' + preview.linked + '</b> پہلے سے لنک شدہ اندراجات</span>' +
     '<span>' + (preview.entryMinutes > 0 ? 'رپورٹ میں خودکار شامل ہوگا' : 'پیمائش مکمل کریں') + '</span>';
   node.classList.toggle('incomplete', preview.entryMinutes <= 0);
@@ -880,8 +895,11 @@ function taskRow(e, number) {
   var loc = locLabel(e);
   var metric = entryMeasurement(e);
   var standardMinutes = nonnegative(metric.standardMinutes);
+  var actualMinutes = actualMinutesForEntry(e);
+  var extraMinutes = extraMinutesForEntry(e);
   var workloadChip = standardMinutes > 0
-    ? '<span class="chip">' + esc(categoryLabel(metric.workCategory)) + ' · ' + formatMinutes(workloadMinutesForEntry(e)) + '</span>'
+    ? '<span class="chip">' + esc(categoryLabel(metric.workCategory)) + ' · اصل ' + formatMinutes(actualMinutes) +
+      (extraMinutes !== 0 ? ' · ' + (extraMinutes > 0 ? '+' : '−') + formatMinutes(Math.abs(extraMinutes)) : '') + '</span>'
     : '';
   var searchable = [e.emp, e.heading, e.desc, catOf(e), e.count].concat(e.routineId != null ? [routineFrequencyLabel(e.routineFrequency)] : []).map(function(value) { return String(value || '').toLowerCase(); }).join(' ');
   return '<tr class="' + (e.done ? 'is-done' : '') + '" data-search="' + esc(searchable) + '">' +
@@ -923,7 +941,12 @@ function addE() {
   var archived = oldEntry && (oldEntry.archivedTask || !itemsOf(catOf(oldEntry)).includes(oldEntry.heading));
   var sameArchived = archived && g('fcat') === catOf(oldEntry) && g('fh') === oldEntry.heading;
   if (!g('fh') || (!sameArchived && !itemsOf(g('fcat')).includes(g('fh')))) { toast('پہلے موجودہ ٹاسک اور عنوان منتخب کریں۔'); return; }
-  if (!Number.isSafeInteger(Number(g('fc'))) || Number(g('fc')) < 1 || !Number.isFinite(Number(g('fwmin'))) || Number(g('fwmin')) < 0 || !Number.isFinite(Number(g('fwfreq'))) || Number(g('fwfreq')) < 0) { toast('تعداد اور وقت درست درج کریں۔'); return; }
+  if (!Number.isSafeInteger(Number(g('fc'))) || Number(g('fc')) < 1 ||
+      !Number.isFinite(Number(g('fwmin'))) || Number(g('fwmin')) < 0 ||
+      (g('fwactual') !== '' && (!Number.isFinite(Number(g('fwactual'))) || Number(g('fwactual')) < 0)) ||
+      !Number.isFinite(Number(g('fwfreq'))) || Number(g('fwfreq')) < 0) { toast('تعداد اور وقت درست درج کریں۔'); return; }
+  var plannedEntryMinutes = positiveCount(g('fc')) * Math.max(0, Number(g('fwmin')) || 0);
+  var actualEntryMinutes = g('fwactual') === '' ? plannedEntryMinutes : Math.max(0, Number(g('fwactual')) || 0);
   var o = {
     cat: g('fcat'),
     heading: g('fh'),
@@ -936,6 +959,7 @@ function addE() {
     count: positiveCount(g('fc')),
     workCategory: g('fwc'),
     standardMinutes: Math.max(0, Number(g('fwmin')) || 0),
+    actualMinutes: actualEntryMinutes,
     frequency: Math.max(0, Number(g('fwfreq')) || 0),
     frequencyPeriod: g('fwperiod'),
     fu: $('#ff').checked,
@@ -947,14 +971,6 @@ function addE() {
   lastDiv = o.div;
   if (ed) { if (!oldEntry) { toast('Entry no longer available'); return; } if (!o.fu || !oldEntry.fu) { o.fdone = false; } Object.assign(oldEntry, o); editId = null; }
   else S.entries.push(Object.assign({ id: nextId(S.entries), date: day, done: false, fdone: false, fnote: '' }, o));
-  if (!sameArchived) saveWorkloadMetric({
-    cat: o.cat,
-    heading: o.heading,
-    workCategory: o.workCategory,
-    standardMinutes: o.standardMinutes,
-    frequency: o.frequency,
-    frequencyPeriod: o.frequencyPeriod
-  }, false);
   var savedEntry = ed ? S.entries.find(function(x) { return x.id === ed; }) : S.entries[S.entries.length - 1];
   if (!sameArchived) syncEntryWorkloadFields(savedEntry, workloadMetricFor(o.cat, o.heading));
   else savedEntry.workloadMinutes = workloadMinutesForEntry(savedEntry);
@@ -1024,6 +1040,7 @@ function vToday() {
   var initialMetric = e.heading ? entryMeasurement(e) : workloadMetricFor(ec, initialHeading);
   var eworkCategory = initialMetric.workCategory;
   var estandardMinutes = initialMetric.standardMinutes;
+  var eactualMinutes = e.heading && e.actualMinutes != null ? Number(e.actualMinutes) : (positiveCount(e.count) || 1) * initialMetric.standardMinutes;
   var efrequency = initialMetric.frequency;
   var efrequencyPeriod = initialMetric.frequencyPeriod;
   var ep = editId ? (e.prov || '') : (lastProv || '');
@@ -1069,8 +1086,8 @@ function vToday() {
     '<div><b>' + L.length + '</b>کل اندراجات</div>' +
     '<div><b>' + D.length + '</b>مکمل</div>' +
     '<div><b>' + solved + '</b>حل شدہ مسائل</div>' +
-    '<div><b>' + formatMinutes(L.reduce(function(t,e){return t+workloadMinutesForEntry(e);},0)) + '</b>Estimated time</div>' +
-    '<div><b>' + formatMinutes(D.reduce(function(t,e){return t+workloadMinutesForEntry(e);},0)) + '</b>Completed time</div></div>' +
+    '<div><b>' + formatMinutes(L.reduce(function(t,e){return t+actualMinutesForEntry(e);},0)) + '</b>اصل وقت</div>' +
+    '<div><b>' + formatMinutes(D.reduce(function(t,e){return t+actualMinutesForEntry(e);},0)) + '</b>مکمل کام کا اصل وقت</div></div>' +
     '<div class="progress"><div class="bar big"><i style="width:' + pct + '%"></i></div><div class="mut">' + pct + '٪ مکمل</div></div></div></div>' +
 
     '<div class="card noprint entry-form"><h2>' + (editId ? 'Edit entry' : 'New entry') + '</h2>' +
@@ -1088,13 +1105,14 @@ function vToday() {
     '<label style="margin-top:8px">تفصیل / نوٹ</label><textarea id="fd" placeholder="اختیاری وضاحت لکھیں...">' + esc(e.desc) + '</textarea></div>' +
 
     '<div class="form-box workload-entry-fields"><div class="form-box-head">Workload measurement</div>' +
-    '<div class="row"><div><label>کام کی نوعیت</label><select id="fwc" onchange="updateEntryWorkloadPreview()">' + WORK_CATEGORIES.map(function(category) {
+    '<div class="row"><div><label>کام کی نوعیت</label><select id="fwc" disabled>' + WORK_CATEGORIES.map(function(category) {
       return '<option value="' + category + '"' + (category === eworkCategory ? ' selected' : '') + '>' + esc(categoryLabel(category)) + '</option>';
-    }).join('') +     '</select></div><div><label>معیارِ وقت (منٹ)</label><input id="fwmin" type="number" min="0" placeholder="مثلاً 15" value="' + (estandardMinutes || '') + '" oninput="updateEntryWorkloadPreview()"></div></div>' +
-    '<div class="row" style="margin-top:8px"><div><label>تکرار کی تعداد</label><input id="fwfreq" type="number" min="0" placeholder="مثلاً 20" value="' + (efrequency || '') + '" oninput="updateEntryWorkloadPreview()"></div>' +
-    '<div><label>تکرار کی مدت</label><select id="fwperiod" onchange="updateEntryWorkloadPreview()">' + FREQUENCY_PERIODS.map(function(period) {
+    }).join('') +     '</select></div><div><label>ورک لوڈ معیارِ وقت (منٹ)</label><input id="fwmin" type="number" min="0" placeholder="مثلاً 15" value="' + (estandardMinutes || '') + '" readonly></div></div>' +
+    '<div class="row" style="margin-top:8px"><div><label>تکرار کی تعداد</label><input id="fwfreq" type="number" min="0" placeholder="مثلاً 20" value="' + (efrequency || '') + '" readonly></div>' +
+    '<div><label>تکرار کی مدت</label><select id="fwperiod" disabled>' + FREQUENCY_PERIODS.map(function(period) {
       return '<option value="' + period.id + '"' + (period.id === efrequencyPeriod ? ' selected' : '') + '>' + period.label + '</option>';
     }).join('') + '</select></div></div>' +
+    '<div style="margin-top:8px"><label>اصل لاگ وقت (منٹ)</label><input id="fwactual" type="number" min="0" placeholder="مثلاً 45" value="' + (eactualMinutes || '') + '" oninput="updateEntryWorkloadPreview()"></div>' +
     '<div id="entryWorkloadPreview" class="entry-workload-preview"></div>' +
     '<div class="mut">یہ معلومات اسی category/heading کے تمام matching entries کے ساتھ linked ہیں؛ رپورٹ میں خودکار دکھیں گی۔' +
     (initialLinkedCount ? ' پہلے سے ' + initialLinkedCount + ' اندراجات linked ہیں۔' : '') + '</div></div>' +
@@ -1356,9 +1374,9 @@ function headingRank(cat, heading) { var rank=itemsOf(cat).indexOf(heading); ret
 function taskHeadingLabel(e) { return catOf(e) + ' — ' + e.heading; }
 function workloadSummary(month) {
   var entries = monthEntries(month);
-  var actualMinutes = entries.reduce(function(total, entry) { return total + workloadMinutesForEntry(entry); }, 0);
+  var actualMinutes = entries.reduce(function(total, entry) { return total + actualMinutesForEntry(entry); }, 0);
   var completedMinutes = entries.filter(function(entry) { return entry.done; }).reduce(function(total, entry) {
-    return total + workloadMinutesForEntry(entry);
+    return total + actualMinutesForEntry(entry);
   }, 0);
   var capacityMinutes = Number(S.workload.capacityMinutes) || 0;
   var projectedMinutes = workloadTaskMetrics().reduce(function(total, metric) {
@@ -1391,7 +1409,7 @@ function workloadCategoryRows(month) {
     var category = entryMeasurement(entry).workCategory;
     if (!WORK_CATEGORIES.includes(category)) category = 'core';
     if (!rows[category]) rows[category] = { projected: 0, observed: 0, tasks: 0 };
-    rows[category].observed += workloadMinutesForEntry(entry);
+    rows[category].observed += actualMinutesForEntry(entry);
   });
   return WORK_CATEGORIES.map(function(category) {
     return [category, rows[category] || { projected: 0, observed: 0, tasks: 0 }];
@@ -1408,7 +1426,7 @@ function workloadTaskCategoryRows(month) {
   monthEntries(month || workloadMonth).forEach(function(entry) {
     var category = catOf(entry);
     if (!rows[category]) rows[category] = { projected: 0, observed: 0, tasks: 0 };
-    rows[category].observed += workloadMinutesForEntry(entry);
+    rows[category].observed += actualMinutesForEntry(entry);
   });
   return orderedTaskNames(Object.keys(rows).concat(S.cats.map(function(c) { return c.name; }))).map(function(name) { return [name, rows[name] || { projected: 0, observed: 0, tasks: 0 }]; });
 }
@@ -1420,7 +1438,7 @@ function workloadHeadingRows(month) {
   monthEntries(month).forEach(function(e){
     var cat=catOf(e), key=workloadMetricKey(cat,e.heading), row=map.get(key);
     if(!row){row={cat:cat,heading:e.heading,active:false,logged:0,completed:0,projected:0,count:0};map.set(key,row);}
-    var minutes=workloadMinutesForEntry(e);
+    var minutes=actualMinutesForEntry(e);
     row.logged+=minutes;row.count+=positiveCount(e.count);if(e.done)row.completed+=minutes;
   });
   var order=orderedTaskNames(Array.from(map.values()).map(function(r){return r.cat;}));
@@ -1571,7 +1589,7 @@ function vWorkload() {
     '<div><label>دستیاب صلاحیت (گھنٹے / ماہ)</label><input id="workloadCapacityHours" type="number" min="0" value="' + (summary.capacityMinutes / 60) + '"></div>' +
     '<div><button class="p" onclick="saveWorkloadCapacity()">صلاحیت محفوظ کریں</button></div></div>' +
     '<div class="mut">ماہانہ تخمینہ = معیارِ وقت × تکرار × مدت: روزانہ 22 ورکنگ دن، ہفتہ وار 4.33 ہفتے، سالانہ ÷ 12۔ درج شدہ وقت حقیقی timer نہیں بلکہ اسی معیار سے حساب کیا گیا تخمینہ ہے۔ تمام ماہ کے اہداف موجودہ فعال Settings کے مطابق ہیں۔</div></div>' +
-    '<div class="workload-stats stats"><div><b>' + formatMinutes(summary.actualMinutes) + '</b>اندراجات کا تخمینی وقت</div>' +
+    '<div class="workload-stats stats"><div><b>' + formatMinutes(summary.actualMinutes) + '</b>اندراجات کا اصل وقت</div>' +
     '<div><b>' + formatMinutes(summary.projectedMinutes) + '</b>ضروری کام کا بوجھ</div>' +
     '<div><b>' + utilizationLabel(summary) + '</b>صلاحیت کا استعمال</div></div>' +
     '<div class="card workload-gap ' + statusClass + '"><h2>صلاحیت کا فرق</h2><div><b>' + esc(status) + '</b></div>' +
@@ -1585,10 +1603,10 @@ function vWorkload() {
     '<div class="card workload-saved-actions scroll"><h2>محفوظ کارروائی منصوبہ (' + S.workload.actions.filter(function(a) { return a.month === workloadMonth; }).length + ')</h2>' +
     '<table><thead><tr><th>ترجیح</th><th>کارروائی / ثبوت</th><th>حالت</th><th>عمل</th></tr></thead><tbody>' +
     (savedActionRows || '<tr><td colspan="4" class="empty">ابھی کوئی کارروائی محفوظ نہیں۔</td></tr>') + '</tbody></table></div>' +
-    '<div class="card scroll"><h2>ٹاسک کیٹیگری کے مطابق بوجھ</h2><table><thead><tr><th>کیٹیگری</th><th class="n">کام</th><th class="n">Estimated logged time</th><th class="n">متوقع</th></tr></thead><tbody>' +
+    '<div class="card scroll"><h2>ٹاسک کیٹیگری کے مطابق بوجھ</h2><table><thead><tr><th>کیٹیگری</th><th class="n">کام</th><th class="n">اصل لاگ وقت</th><th class="n">متوقع</th></tr></thead><tbody>' +
     taskCategoryRows + '</tbody></table></div>' +
-    '<div class="card scroll heading-time"><div class="section-toolbar"><h2>Task & heading time</h2><input type="search" placeholder="Search tasks / headings" oninput="filterHeadingTime(this.value)"></div><table><thead><tr><th>ٹاسک</th><th>عنوان</th><th>Quantity</th><th>Estimated logged</th><th>Completed</th><th>Monthly target</th></tr></thead><tbody>' + (headingRows || '<tr><td colspan="6" class="empty">No tasks available</td></tr>') + '</tbody></table></div>' +
-    '<div class="card scroll"><h2>کام کی نوعیت کے مطابق بوجھ</h2><table><thead><tr><th>نوعیت</th><th class="n">کام</th><th class="n">Estimated logged time</th><th class="n">متوقع</th></tr></thead><tbody>' +
+    '<div class="card scroll heading-time"><div class="section-toolbar"><h2>Task & heading time</h2><input type="search" placeholder="Search tasks / headings" oninput="filterHeadingTime(this.value)"></div><table><thead><tr><th>ٹاسک</th><th>عنوان</th><th>Quantity</th><th>اصل لاگ وقت</th><th>مکمل وقت</th><th>Monthly target</th></tr></thead><tbody>' + (headingRows || '<tr><td colspan="6" class="empty">No tasks available</td></tr>') + '</tbody></table></div>' +
+    '<div class="card scroll"><h2>کام کی نوعیت کے مطابق بوجھ</h2><table><thead><tr><th>نوعیت</th><th class="n">کام</th><th class="n">اصل لاگ وقت</th><th class="n">متوقع</th></tr></thead><tbody>' +
     categoryRows + '</tbody></table></div>' +
     '<div class="card workload-metrics scroll"><div class="section-toolbar"><h2 id="measurementHeading">Task measurements</h2><input type="search" aria-label="Filter tasks" placeholder="Search tasks / headings" oninput="filterWorkload(this.value)"></div><div class="mut">Settings کی تمام کیٹیگریز اور کام یہاں دکھائے جاتے ہیں۔ نام کی ترمیم یا حذف Settings کے ساتھ sync ہوگی۔</div>' +
     '<table><thead><tr><th>کام / عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار</th><th>مدت</th><th>Observed / study</th><th>فرق</th><th>ثبوت / نوٹ</th><th>وقت کی پیمائش</th><th>پیمائش محفوظ</th><th>کام کی ترتیب</th></tr></thead><tbody>' +
@@ -1626,8 +1644,8 @@ function grp(L, fn) {
     var k = fn(e) || '—';
     var g = o[k] || (o[k] = { t: 0, d: 0, c: 0, minutes: 0, completedMinutes: 0 });
     g.t++;
-    g.minutes += workloadMinutesForEntry(e);
-    if (e.done) { g.d++; g.c += positiveCount(e.count); g.completedMinutes += workloadMinutesForEntry(e); }
+    g.minutes += actualMinutesForEntry(e);
+    if (e.done) { g.d++; g.c += positiveCount(e.count); g.completedMinutes += actualMinutesForEntry(e); }
   });
   return Object.keys(o).map(function(k) { return [k, o[k]]; }).sort(function(a, b) { return b[1].c - a[1].c; });
 }
@@ -1673,8 +1691,8 @@ function compareReport(L, prev, label) {
     ['مکمل اندراجات', function(x) { return x.filter(function(e) { return e.done; }).length; }],
     ['حل شدہ مسائل', function(x) { return x.filter(function(e) { return e.done; }).reduce(function(a, e) { return a + (Number(e.count) || 0); }, 0); }],
     ['زیر التوا فالو اپ', function(x) { return x.filter(function(e) { return e.fu && !e.fdone; }).length; }],
-    ['Estimated minutes',function(x){return x.reduce(function(t,e){return t+workloadMinutesForEntry(e);},0);}],
-    ['Completed minutes',function(x){return x.filter(function(e){return e.done;}).reduce(function(t,e){return t+workloadMinutesForEntry(e);},0);}]
+    ['اصل وقت (منٹ)',function(x){return x.reduce(function(t,e){return t+actualMinutesForEntry(e);},0);}],
+    ['مکمل کام کا اصل وقت',function(x){return x.filter(function(e){return e.done;}).reduce(function(t,e){return t+actualMinutesForEntry(e);},0);}]
   ];
   return '<div class="card scroll report-comparison"><h2>مدت کا موازنہ</h2><div class="mut" style="margin-bottom:6px">موجودہ: ' + esc(label) + ' · پچھلی مدت: ' + esc(prev[0]) + ' تا ' + esc(prev[1]) + '</div><table><thead><tr><th>پیمانہ</th><th class="n">موجودہ</th><th class="n">پچھلی مدت</th><th class="n">فرق</th></tr></thead><tbody>' +
     metrics.map(function(m) { var a = Math.round(m[1](L) * 100) / 100, b = Math.round(m[1](prev[2]) * 100) / 100, diff = Math.round((a - b) * 100) / 100; return '<tr><td>' + m[0] + '</td><td class="n">' + a + '</td><td class="n">' + b + '</td><td class="n"><b>' + (diff > 0 ? '+' : '') + diff + '</b></td></tr>'; }).join('') +
@@ -1682,7 +1700,7 @@ function compareReport(L, prev, label) {
 }
 function reportDetails(L) {
   if (!L.length) return '';
-  return '<div class="card scroll report-details"><h2>تفصیلی اندراجات (' + L.length + ')</h2><table><thead><tr><th>تاریخ</th><th>صوبہ / ڈویژن</th><th>ٹاسک و عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار / مدت</th><th>کام کا بوجھ</th><th>پلیٹ فارم</th><th>کوڈ</th><th class="n">تعداد</th><th>حالت</th><th>فالو اپ</th></tr></thead><tbody>' +
+  return '<div class="card scroll report-details"><h2>تفصیلی اندراجات (' + L.length + ')</h2><table><thead><tr><th>تاریخ</th><th>صوبہ / ڈویژن</th><th>ٹاسک و عنوان</th><th>کام کی نوعیت</th><th>معیارِ وقت</th><th>تکرار / مدت</th><th>اصل وقت</th><th>زیادہ / کم وقت</th><th>پلیٹ فارم</th><th>کوڈ</th><th class="n">تعداد</th><th>حالت</th><th>فالو اپ</th></tr></thead><tbody>' +
     L.slice().sort(function(a, b) { return a.date === b.date ? (a.id || 0) - (b.id || 0) : a.date < b.date ? 1 : -1; }).map(function(e) {
       var loc = locLabel(e), metric = entryMeasurement(e);
       var standardMinutes = nonnegative(metric.standardMinutes);
@@ -1693,7 +1711,8 @@ function reportDetails(L) {
         '<td>' + esc(categoryLabel(metric.workCategory)) + '</td>' +
         '<td class="n">' + (standardMinutes ? formatMinutes(standardMinutes) : '—') + '</td>' +
         '<td class="n">' + (frequency ? frequency + ' · ' + esc(periodLabel ? periodLabel.label : 'ماہانہ') : '—') + '</td>' +
-        '<td class="n">' + (standardMinutes ? formatMinutes(workloadMinutesForEntry(e)) : '—') + '</td>' +
+        '<td class="n">' + formatMinutes(actualMinutesForEntry(e)) + '</td>' +
+        '<td class="n">' + (extraMinutesForEntry(e) > 0 ? '+' : extraMinutesForEntry(e) < 0 ? '−' : '') + (extraMinutesForEntry(e) !== 0 ? formatMinutes(Math.abs(extraMinutesForEntry(e))) : '0 منٹ') + '</td>' +
         '<td>' + esc(e.platform) + '</td><td>' + esc(e.emp || '—') + '</td><td class="n">' + (Number(e.count) || 1) + '</td><td>' + (e.done ? 'مکمل' : 'باقی') + '</td><td>' + (e.fu ? (e.fdone ? 'مکمل' : esc(e.fdate || 'باقی')) : '—') + '</td></tr>';
     }).join('') +
     '</tbody></table></div>';
@@ -1703,7 +1722,8 @@ function vReport() {
   var r = range();
   var validRange = !!(r[0] && r[1] && r[0] <= r[1]), L = validRange ? reportEntries(r) : [], D = L.filter(function(e) { return e.done; });
   var solved = D.reduce(function(a, e) { return a + positiveCount(e.count); }, 0), F = L.filter(function(e) { return e.fu; }), FP = F.filter(function(e) { return !e.fdone; }).length;
-  var measuredWorkload = L.reduce(function(total, entry) { return total + workloadMinutesForEntry(entry); }, 0);
+  var measuredWorkload = L.reduce(function(total, entry) { return total + actualMinutesForEntry(entry); }, 0);
+  var extraWorkload = L.reduce(function(total, entry) { return total + extraMinutesForEntry(entry); }, 0);
   var measuredTasks = L.filter(function(entry) {
     return entryMeasurement(entry).standardMinutes > 0;
   }).length;
@@ -1748,7 +1768,7 @@ function vReport() {
     (!validRange ? '<div class="card" id="msg">تاریخ کی حد درست نہیں۔ آغاز کی تاریخ اختتام سے پہلے رکھیں۔</div>' : '') +
     '<div class="report-period-label">منتخب مدت: ' + esc(r[2]) + (rp.prov ? ' · صوبہ: ' + esc(rp.prov) : '') + (rp.div ? ' · ڈویژن: ' + esc(rp.div) : '') + '</div><div class="report-summary"><div class="stats"><div><b>' + L.length + '</b>کل ٹاسک</div><div><b>' + D.length + '</b>مکمل</div><div><b>' + solved + '</b>حل شدہ مسائل</div></div>' +
     '<div class="card follow-summary">فالو اپ: کل <b>' + F.length + '</b> · باقی <b>' + FP + '</b> · غیر مکمل ٹاسک <b>' + (L.length - D.length) + '</b>' +
-    '<div>Estimated workload: <b>' + formatMinutes(measuredWorkload) + '</b> · Completed time: <b>' + formatMinutes(D.reduce(function(t,e){return t+workloadMinutesForEntry(e);},0)) + '</b> · پیمائش شدہ کام: <b>' + measuredTasks + ' / ' + L.length + '</b></div></div></div>' +
+    '<div>اصل لگایا گیا وقت: <b>' + formatMinutes(measuredWorkload) + '</b> · اضافہ / کمی: <b>' + (extraWorkload >= 0 ? '+' : '−') + formatMinutes(Math.abs(extraWorkload)) + '</b> · مکمل کام کا اصل وقت: <b>' + formatMinutes(D.reduce(function(t,e){return t+actualMinutesForEntry(e);},0)) + '</b> · پیمائش شدہ کام: <b>' + measuredTasks + ' / ' + L.length + '</b></div></div></div>' +
     '<div class="report-breakdowns">' + per +
     tbl('صوبہ وار کارکردگی', grp(L.filter(function(e) { return e.prov; }), function(e) { return e.prov; }), 'صوبہ') +
     tbl('ڈویژن وار کارکردگی', grp(L.filter(function(e) { return e.div; }), function(e) { return e.prov ? e.div + ' (' + e.prov + ')' : e.div; }), 'ڈویژن') +
@@ -2048,7 +2068,7 @@ function exportWorkloadXlsx() {
       'Logged estimated minutes': summary.actualMinutes, 'Completed minutes': summary.completedMinutes, 'Utilization': utilizationLabel(summary) }]],
     ['By task', workloadTaskCategoryRows(workloadMonth).map(function(r){ return {Task:r[0], Headings:r[1].tasks, 'Logged estimated minutes':r[1].observed, 'Projected minutes':r[1].projected}; })],
     ['By work type', workloadCategoryRows(workloadMonth).map(function(r){ return {Type:categoryLabel(r[0]), Headings:r[1].tasks, 'Logged estimated minutes':r[1].observed, 'Projected minutes':r[1].projected}; })],
-    ['By heading', workloadHeadingRows(workloadMonth).map(function(r){return {Task:r.cat,Heading:r.heading,Active:r.active,Quantity:r.count,'Logged estimated minutes':r.logged,'Completed minutes':r.completed,'Projected minutes':r.projected};})],
+    ['By heading', workloadHeadingRows(workloadMonth).map(function(r){return {Task:r.cat,Heading:r.heading,Active:r.active,Quantity:r.count,'Actual logged minutes':r.logged,'Completed minutes':r.completed,'Projected minutes':r.projected};})],
     ['Measurements', workloadExportRows()],
     ['Entries', repRows(summary.entries)],
     ['Actions', workloadActionExportRows().filter(function(a){return a['مہینہ']===workloadMonth;})]
@@ -2092,30 +2112,34 @@ function monthlyTaskSummaryData(month) {
   var entries = monthEntries(m);
   var taskMap = Object.create(null);
   var headingMap = new Map();
-  var totalEntries = 0, completedEntries = 0, totalQty = 0, totalMinutes = 0, completedMinutes = 0;
+  var totalEntries = 0, completedEntries = 0, totalQty = 0, totalMinutes = 0, completedMinutes = 0, extraMinutes = 0;
   entries.forEach(function(e) {
     var cat = catOf(e);
     var qty = positiveCount(e.count);
-    var mins = workloadMinutesForEntry(e);
+    var mins = actualMinutesForEntry(e);
+    var extra = extraMinutesForEntry(e);
     var metric = entryMeasurement(e);
     totalEntries++;
     totalQty += qty;
     totalMinutes += mins;
+    extraMinutes += extra;
     if (e.done) { completedEntries++; completedMinutes += mins; }
-    var tg = taskMap[cat] || (taskMap[cat] = { cat: cat, total: 0, done: 0, qty: 0, minutes: 0, completedMinutes: 0 });
+    var tg = taskMap[cat] || (taskMap[cat] = { cat: cat, total: 0, done: 0, qty: 0, minutes: 0, completedMinutes: 0, extraMinutes: 0 });
     tg.total++;
     tg.qty += qty;
     tg.minutes += mins;
+    tg.extraMinutes += extra;
     if (e.done) { tg.done++; tg.completedMinutes += mins; }
     var hKey = workloadMetricKey(cat, e.heading);
     var hg = headingMap.get(hKey);
     if (!hg) {
-      hg = { cat: cat, heading: e.heading, standardMinutes: nonnegative(metric.standardMinutes), total: 0, done: 0, qty: 0, minutes: 0, completedMinutes: 0 };
+      hg = { cat: cat, heading: e.heading, standardMinutes: nonnegative(metric.standardMinutes), total: 0, done: 0, qty: 0, minutes: 0, completedMinutes: 0, extraMinutes: 0 };
       headingMap.set(hKey, hg);
     }
     hg.total++;
     hg.qty += qty;
     hg.minutes += mins;
+    hg.extraMinutes += extra;
     if (e.done) { hg.done++; hg.completedMinutes += mins; }
   });
   var tasks = orderedTaskNames(Object.keys(taskMap)).map(function(name) { return taskMap[name]; });
@@ -2123,24 +2147,24 @@ function monthlyTaskSummaryData(month) {
   var headings = Array.from(headingMap.values()).sort(function(a, b) {
     return order.indexOf(a.cat) - order.indexOf(b.cat) || headingRank(a.cat, a.heading) - headingRank(b.cat, b.heading) || a.heading.localeCompare(b.heading);
   });
-  return { month: m, tasks: tasks, headings: headings, totalEntries: totalEntries, completedEntries: completedEntries, totalQty: totalQty, totalMinutes: totalMinutes, completedMinutes: completedMinutes };
+  return { month: m, tasks: tasks, headings: headings, totalEntries: totalEntries, completedEntries: completedEntries, totalQty: totalQty, totalMinutes: totalMinutes, completedMinutes: completedMinutes, extraMinutes: extraMinutes };
 }
 function monthlySummaryReportHtml(month) {
   var data = monthlyTaskSummaryData(month);
   var parts = data.month.split('-').map(Number);
   var monthTitle = MN[parts[1] - 1] + ' ' + parts[0];
   var body = data.totalEntries
-    ? '<h2>ٹاسک کے مطابق وقت کا خلاصہ</h2><table><thead><tr><th>ٹاسک</th><th class="n">مکمل / کل اندراجات</th><th class="n">تعداد</th><th>لگایا گیا کل وقت</th><th>مکمل کام کا وقت</th><th class="n">وقت کا حصہ</th></tr></thead><tbody>' +
+    ? '<h2>ٹاسک کے مطابق وقت کا خلاصہ</h2><table><thead><tr><th>ٹاسک</th><th class="n">مکمل / کل اندراجات</th><th class="n">تعداد</th><th>لگایا گیا اصل وقت</th><th>زیادہ / کم وقت</th><th>مکمل کام کا وقت</th><th class="n">وقت کا حصہ</th></tr></thead><tbody>' +
       data.tasks.map(function(t) {
         var share = data.totalMinutes > 0 ? Math.round(t.minutes / data.totalMinutes * 100) + '%' : '—';
-        return '<tr><td><b>' + esc(t.cat) + '</b></td><td class="n"><span dir="ltr">' + t.done + ' / ' + t.total + '</span></td><td class="n">' + t.qty + '</td><td>' + formatMinutes(t.minutes) + '</td><td>' + formatMinutes(t.completedMinutes) + '</td><td class="n">' + share + '</td></tr>';
+        return '<tr><td><b>' + esc(t.cat) + '</b></td><td class="n"><span dir="ltr">' + t.done + ' / ' + t.total + '</span></td><td class="n">' + t.qty + '</td><td>' + formatMinutes(t.minutes) + '</td><td>' + (t.extraMinutes >= 0 ? '+' : '−') + formatMinutes(Math.abs(t.extraMinutes)) + '</td><td>' + formatMinutes(t.completedMinutes) + '</td><td class="n">' + share + '</td></tr>';
       }).join('') +
-      '</tbody><tfoot><tr><td>مجموعی کل</td><td class="n"><span dir="ltr">' + data.completedEntries + ' / ' + data.totalEntries + '</span></td><td class="n">' + data.totalQty + '</td><td>' + formatMinutes(data.totalMinutes) + '</td><td>' + formatMinutes(data.completedMinutes) + '</td><td class="n">100%</td></tr></tfoot></table>' +
-      '<h2>ٹاسک اور عنوان کے مطابق وقت کی تفصیل</h2><table><thead><tr><th>ٹاسک</th><th>عنوان</th><th class="n">مکمل / کل</th><th class="n">تعداد</th><th>معیارِ وقت</th><th>لگایا گیا کل وقت</th><th>مکمل وقت</th></tr></thead><tbody>' +
+      '</tbody><tfoot><tr><td>مجموعی کل</td><td class="n"><span dir="ltr">' + data.completedEntries + ' / ' + data.totalEntries + '</span></td><td class="n">' + data.totalQty + '</td><td>' + formatMinutes(data.totalMinutes) + '</td><td>' + (data.extraMinutes >= 0 ? '+' : '−') + formatMinutes(Math.abs(data.extraMinutes)) + '</td><td>' + formatMinutes(data.completedMinutes) + '</td><td class="n">100%</td></tr></tfoot></table>' +
+      '<h2>ٹاسک اور عنوان کے مطابق وقت کی تفصیل</h2><table><thead><tr><th>ٹاسک</th><th>عنوان</th><th class="n">مکمل / کل</th><th class="n">تعداد</th><th>معیارِ وقت</th><th>لگایا گیا اصل وقت</th><th>زیادہ / کم وقت</th><th>مکمل وقت</th></tr></thead><tbody>' +
       data.headings.map(function(h) {
-        return '<tr><td>' + esc(h.cat) + '</td><td><b>' + esc(h.heading) + '</b></td><td class="n"><span dir="ltr">' + h.done + ' / ' + h.total + '</span></td><td class="n">' + h.qty + '</td><td>' + (h.standardMinutes ? formatMinutes(h.standardMinutes) : '—') + '</td><td>' + formatMinutes(h.minutes) + '</td><td>' + formatMinutes(h.completedMinutes) + '</td></tr>';
+        return '<tr><td>' + esc(h.cat) + '</td><td><b>' + esc(h.heading) + '</b></td><td class="n"><span dir="ltr">' + h.done + ' / ' + h.total + '</span></td><td class="n">' + h.qty + '</td><td>' + (h.standardMinutes ? formatMinutes(h.standardMinutes) : '—') + '</td><td>' + formatMinutes(h.minutes) + '</td><td>' + (h.extraMinutes >= 0 ? '+' : '−') + formatMinutes(Math.abs(h.extraMinutes)) + '</td><td>' + formatMinutes(h.completedMinutes) + '</td></tr>';
       }).join('') +
-      '</tbody><tfoot><tr><td colspan="2">مجموعی کل</td><td class="n"><span dir="ltr">' + data.completedEntries + ' / ' + data.totalEntries + '</span></td><td class="n">' + data.totalQty + '</td><td>—</td><td>' + formatMinutes(data.totalMinutes) + '</td><td>' + formatMinutes(data.completedMinutes) + '</td></tr></tfoot></table>'
+      '</tbody><tfoot><tr><td colspan="2">مجموعی کل</td><td class="n"><span dir="ltr">' + data.completedEntries + ' / ' + data.totalEntries + '</span></td><td class="n">' + data.totalQty + '</td><td>—</td><td>' + formatMinutes(data.totalMinutes) + '</td><td>' + (data.extraMinutes >= 0 ? '+' : '−') + formatMinutes(Math.abs(data.extraMinutes)) + '</td><td>' + formatMinutes(data.completedMinutes) + '</td></tr></tfoot></table>'
     : '<div class="card empty">اس مہینے (' + esc(monthTitle) + ') میں کوئی اندراج موجود نہیں۔</div>';
   return '<div class="print-header"><div class="print-header-top"><div><h1 class="print-title">ماہانہ ٹاسک وقت خلاصہ رپورٹ</h1><div class="print-subtitle">روزانہ ڈائری · اس مہینے کے کاموں اور وقت کا خلاصہ</div></div><div class="print-subtitle">تاریخِ پرنٹ: ' + esc(fmt(today)) + '</div></div>' +
     '<div class="print-meta"><span><b>مہینہ:</b> ' + esc(monthTitle) + ' (' + esc(data.month) + ')</span><span><b>شامل ٹاسک:</b> ' + data.tasks.length + '</span></div></div>' +
@@ -2232,10 +2256,10 @@ function render() {
 function repRows(L) {
   return L.slice().sort(function(a, b) { return a.date < b.date ? -1 : 1; }).map(function(e) {
     var metric = entryMeasurement(e);
-    return { 'تاریخ': e.date, 'صوبہ': e.prov || '', 'ڈویژن': e.div || '', 'کام': catOf(e), 'دورانیہ': e.routineFrequency ? routineFrequencyLabel(e.routineFrequency) : '', 'عنوان': e.heading, 'پلیٹ فارم': e.platform, 'ملازم کوڈ': e.emp, 'تعداد': e.count, 'کام کی نوعیت': categoryLabel(metric.workCategory), 'معیارِ وقت (منٹ)': metric.standardMinutes, 'کام کا بوجھ (منٹ)': workloadMinutesForEntry(e), 'تفصیل': e.desc, 'حالت': e.done ? 'مکمل' : 'باقی', 'فالو اپ': e.fu ? (e.fdone ? 'مکمل' : 'باقی') : '', 'فالو اپ تاریخ': e.fu ? e.fdate : '', 'فالو اپ نوٹ': e.fnote || '' };
+    return { 'تاریخ': e.date, 'صوبہ': e.prov || '', 'ڈویژن': e.div || '', 'کام': catOf(e), 'دورانیہ': e.routineFrequency ? routineFrequencyLabel(e.routineFrequency) : '', 'عنوان': e.heading, 'پلیٹ فارم': e.platform, 'ملازم کوڈ': e.emp, 'تعداد': e.count, 'کام کی نوعیت': categoryLabel(metric.workCategory), 'معیارِ وقت (منٹ)': metric.standardMinutes, 'اصل وقت (منٹ)': actualMinutesForEntry(e), 'زیادہ / کم وقت (منٹ)': extraMinutesForEntry(e), 'تفصیل': e.desc, 'حالت': e.done ? 'مکمل' : 'باقی', 'فالو اپ': e.fu ? (e.fdone ? 'مکمل' : 'باقی') : '', 'فالو اپ تاریخ': e.fu ? e.fdate : '', 'فالو اپ نوٹ': e.fnote || '' };
   });
 }
-function sumRows(L, fn) { return grp(L, fn).map(function(x) { return { 'نام': x[0], 'کل': x[1].t, 'مکمل': x[1].d, 'حل شدہ مسائل': x[1].c, 'Estimated minutes': x[1].minutes, 'Completed minutes': x[1].completedMinutes }; }); }
+function sumRows(L, fn) { return grp(L, fn).map(function(x) { return { 'نام': x[0], 'کل': x[1].t, 'مکمل': x[1].d, 'حل شدہ مسائل': x[1].c, 'اصل وقت (منٹ)': x[1].minutes, 'مکمل کام کا اصل وقت': x[1].completedMinutes }; }); }
 function workloadExportRows() {
   return workloadTaskMetrics().map(function(metric) {
     var projected = projectedFor(metric);
@@ -2268,8 +2292,8 @@ function compareRows(L, prev) {
     ['مکمل اندراجات', function(x) { return x.filter(function(e) { return e.done; }).length; }],
     ['حل شدہ مسائل', function(x) { return x.filter(function(e) { return e.done; }).reduce(function(a, e) { return a + (Number(e.count) || 0); }, 0); }],
     ['زیر التوا فالو اپ', function(x) { return x.filter(function(e) { return e.fu && !e.fdone; }).length; }],
-    ['Estimated minutes',function(x){return x.reduce(function(t,e){return t+workloadMinutesForEntry(e);},0);}],
-    ['Completed minutes',function(x){return x.filter(function(e){return e.done;}).reduce(function(t,e){return t+workloadMinutesForEntry(e);},0);}]
+    ['اصل وقت (منٹ)',function(x){return x.reduce(function(t,e){return t+actualMinutesForEntry(e);},0);}],
+    ['مکمل کام کا اصل وقت',function(x){return x.filter(function(e){return e.done;}).reduce(function(t,e){return t+actualMinutesForEntry(e);},0);}]
   ];
   return metrics.map(function(m) { var current = Math.round(m[1](L) * 100) / 100, previous = Math.round(m[1](prev) * 100) / 100; return { 'پیمانہ': m[0], 'موجودہ مدت': current, 'پچھلی مدت': previous, 'فرق': Math.round((current - previous) * 100) / 100 }; });
 }

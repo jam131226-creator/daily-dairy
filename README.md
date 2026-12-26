@@ -23,6 +23,8 @@
 ## Calculation policy
 
 - Estimated logged minutes = entry quantity × task/heading standard minutes.
+- Actual diary minutes = each diary entry's separately logged elapsed time. It is not used to overwrite the workload standard.
+- Reporting extra/minus minutes = actual diary minutes − estimated workload minutes.
 - Completed estimated minutes = the same calculation only on completed entries.
 - Monthly target = standard minutes × expected frequency × monthly multiplier.
   - Daily: 22 working days (existing convention)
